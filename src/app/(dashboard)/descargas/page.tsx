@@ -7,6 +7,7 @@ import { PostIt, type PostItLine } from '@/components/ak'
 import { SpreadsheetWindow } from '@/components/ak/spreadsheet-window'
 import { useAllJobs, useClients } from '@/lib/query'
 import { formatDate } from '@/lib/ak/coverage'
+import { JOBS_LABEL } from '@/lib/ak/labels'
 import { describeJob, formatCount, todaysProgress } from '@/lib/ak/progress'
 
 export default function DescargasPage() {
@@ -50,7 +51,7 @@ export default function DescargasPage() {
 
   return (
     <section>
-      <div className="ak-kick">Descargas en curso</div>
+      <div className="ak-kick">{JOBS_LABEL}</div>
       <h1 className="ak-h1">Una línea por cliente</h1>
 
       <div className="ak-prog">
@@ -69,13 +70,9 @@ export default function DescargasPage() {
               <div className="b" key={p.job.id}>
                 <div className="t">
                   <b>
-                    {p.code ? (
-                      <Link href={`/clientes/${p.code}`} style={{ textDecoration: 'none' }}>
-                        {p.name}
-                      </Link>
-                    ) : (
-                      p.name
-                    )}
+                    <Link href={`/trabajos/${p.job.id}`} style={{ textDecoration: 'none' }}>
+                      {p.name}
+                    </Link>
                   </b>
                   <span
                     className={p.finished ? 'ak-done' : p.failed ? 'ak-att' : 'ak-run'}
@@ -118,8 +115,12 @@ export default function DescargasPage() {
                       </Link>
                     </>
                   ) : null}
-                  {' · '}
-                  <Link href={`/trabajos/${p.job.id}`}>ver detalle</Link>
+                  {p.code ? (
+                    <>
+                      {' · '}
+                      <Link href={`/clientes/${p.code}`}>ver cliente</Link>
+                    </>
+                  ) : null}
                 </div>
               </div>
             ))

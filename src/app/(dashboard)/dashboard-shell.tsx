@@ -6,6 +6,7 @@ import Link from 'next/link'
 import { useAuth } from '@/lib/auth/context'
 import { useClients, useSubscription } from '@/lib/query'
 import { NotificationBell } from '@/components/notification-bell'
+import { JOBS_LABEL } from '@/lib/ak/labels'
 
 // Nav of the client-centric app (docs/ideas/app-ia-redesign.md).
 // `match` decides which tab is lit for the screens that hang off a section.
@@ -16,7 +17,7 @@ const navigation = [
     href: '/clientes',
     match: ['/clientes', '/generar-excel', '/descargar-documentos'],
   },
-  { name: 'Descargas en curso', href: '/descargas', match: ['/descargas', '/trabajos'] },
+  { name: JOBS_LABEL, href: '/descargas', match: ['/descargas', '/trabajos'] },
   { name: 'Cuenta', href: '/profile', match: ['/profile'] },
 ]
 

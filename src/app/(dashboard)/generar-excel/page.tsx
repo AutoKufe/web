@@ -2,16 +2,14 @@
 
 import { Suspense, useEffect, useMemo, useState } from 'react'
 import Link from 'next/link'
-import { useSearchParams } from 'next/navigation'
+import { useRouter, useSearchParams } from 'next/navigation'
 import { toast } from 'sonner'
 import { CoverageStrip } from '@/components/ak'
-import { SpreadsheetWindow } from '@/components/ak/spreadsheet-window'
-import { useClients, useCoverage, useCreateJob, useJob } from '@/lib/query'
+import { useClients, useCoverage, useCreateJob } from '@/lib/query'
 import {
   MONTHS_LONG,
   STATUS_LABEL,
   firstDayOf,
-  formatNumber,
   lastDayOf,
   monthIndex,
   previewJobName,
@@ -22,6 +20,7 @@ type Category = 'ingresos' | 'egresos' | 'nominas'
 
 function GenerarInner() {
   const params = useSearchParams()
+  const router = useRouter()
   const { clients } = useClients()
   const createJob = useCreateJob()
 
@@ -36,7 +35,6 @@ function GenerarInner() {
     'nominas',
   ])
   const [consolidation, setConsolidation] = useState<'total' | 'month' | 'week'>('total')
-  const [jobId, setJobId] = useState<string | null>(null)
 
   useEffect(() => {
     if (!code) {
@@ -47,7 +45,6 @@ function GenerarInner() {
 
   const client = clients.find((c) => !!c.code && c.code === code) || null
   const { data: coverage } = useCoverage(code || undefined, !!code, { priority: true })
-  const { data: job } = useJob(jobId || undefined)
 
   const months = coverage?.months || []
   const stored = months.filter((m) => m.stored > 0)
@@ -107,15 +104,13 @@ function GenerarInner() {
           listing_source: 'stored_documents',
         },
       })
-      setJobId(result.job_id)
+      if (!result.job_id) throw new Error('No se pudo generar el Excel')
       toast.success('Generando el Excel con lo que ya está guardado')
+      router.push(`/trabajos/${result.job_id}`)
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'No se pudo generar el Excel')
     }
   }
-
-  const done = job?.status === 'completed'
-  const failed = job?.status === 'failed' || job?.status === 'cancelled'
 
   return (
     <section>
@@ -142,7 +137,6 @@ function GenerarInner() {
             value={code}
             onChange={(e) => {
               setCode(e.target.value)
-              setJobId(null)
               setFrom('')
               setTo('')
             }}
@@ -311,40 +305,7 @@ function GenerarInner() {
           >
             {createJob.isPending ? 'Generando…' : 'Generar Excel'}
           </button>
-          {jobId && !done && !failed ? (
-            <span className="ak-mono ak-run" style={{ fontSize: 13 }}>
-              {job?.progress_data?.message || 'Armando el Excel…'}{' '}
-              {formatNumber(job?.docs_processed || 0)} documentos
-            </span>
-          ) : null}
-          {failed ? (
-            <span className="ak-mono ak-att" style={{ fontSize: 13 }}>
-              {job?.error_message || 'El Excel no se pudo generar.'}{' '}
-              <Link className="ak-link" href={`/trabajos/${jobId}`}>
-                ver detalle
-              </Link>
-            </span>
-          ) : null}
         </div>
-
-        {jobId && done ? (
-          <div style={{ marginTop: 26 }}>
-            <div className="ak-row">
-              <h2 className="ak-h2">Tu Excel</h2>
-              <span className="ak-sp" />
-              <span className="ak-mono" style={{ fontSize: 12, color: 'var(--mute)' }}>
-                ábrelo aquí mismo, sin descargarlo
-              </span>
-            </div>
-            <div style={{ marginTop: 12 }}>
-              <SpreadsheetWindow
-                jobId={jobId}
-                fileName={`${job?.job_name || fileName}`}
-                height={460}
-              />
-            </div>
-          </div>
-        ) : null}
       </div>
     </section>
   )
