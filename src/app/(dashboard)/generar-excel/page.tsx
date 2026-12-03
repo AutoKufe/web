@@ -146,7 +146,7 @@ function GenerarInner() {
               setFrom('')
               setTo('')
             }}
-            style={{ marginTop: 10, minWidth: 320 }}
+            style={{ marginTop: 10, width: '100%', maxWidth: 420 }}
           >
             {clients
               .filter((c) => !!c.code)

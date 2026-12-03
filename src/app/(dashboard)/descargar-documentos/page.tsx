@@ -33,6 +33,7 @@ interface Group {
   toDownload: number | null
   startDate: string
   endDate: string
+  suffix: string | null
 }
 
 function groupByClient(files: UploadedFile[]): Group[] {
@@ -56,6 +57,7 @@ function groupByClient(files: UploadedFile[]): Group[] {
         toDownload: f.result.to_download ?? null,
         startDate: start,
         endDate: end,
+        suffix: f.result.entity?.identifier_suffix ?? null,
       })
     } else {
       existing.files.push(f)
@@ -237,7 +239,7 @@ function DescargarInner() {
                     <div className="m">
                       {g.files.map((f) => f.name).join(' + ')}
                       <br />
-                      rango leído del archivo:{' '}
+                      {g.suffix ? `NIT ****${g.suffix} · ` : ''}rango leído del archivo:{' '}
                       <b>
                         {formatDate(g.startDate)} – {formatDate(g.endDate)}
                       </b>

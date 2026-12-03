@@ -1113,11 +1113,23 @@
   }
   .ak-cov {
     grid-template-columns: repeat(6, 1fr);
-    gap: 4px;
+    gap: 3px;
+    min-width: 0;
   }
   .ak-cov span {
-    height: 26px;
-    font-size: 11px;
+    height: 22px;
+    font-size: 10px;
+  }
+  /* Keep the clients table inside a 390px screen. */
+  .ak-tbl {
+    font-size: 13px;
+  }
+  .ak-tbl td,
+  .ak-tbl th {
+    padding: 8px 5px;
+  }
+  .ak-tbl .nm {
+    font-size: 15px;
   }
   .ak-mdet {
     grid-template-columns: 1fr;
@@ -1160,6 +1172,20 @@
 }
 
 @media (max-width: 860px) {
+  /* On a phone the bar wraps: brand and account on top, the nav scrolling
+     underneath, so no tab is cut in half. */
+  .ak-bar .in {
+    flex-wrap: wrap;
+  }
+  .ak-nav {
+    order: 3;
+    flex-basis: 100%;
+  }
+  .ak select,
+  .ak input[type="text"],
+  .ak input[type="month"] {
+    max-width: 100%;
+  }
   /* The month buttons carry their own name, so the header row is noise
      once the grid wraps into two rows of six. */
   .ak-yr-head {
