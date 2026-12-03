@@ -183,6 +183,43 @@ export class ApiClient {
     return this.request("GET", `/entities/${entityId}`);
   }
 
+  /**
+   * Month coverage of one client, computed against the union of every listing
+   * stored for it. `ref` is the entity UUID or its short code.
+   */
+  async getEntityCoverage(ref: string) {
+    return this.request<{
+      status: string;
+      entity_id: string;
+      basis: string;
+      timezone: string;
+      months: Array<{
+        month: string;
+        status: string;
+        stored: number;
+        expected: number;
+        listing_count: number;
+        last_listing_at: string | null;
+        missing_from_newest: number;
+      }>;
+      listings: Array<{
+        file_id: string;
+        listed_at: string;
+        start_date: string;
+        end_date: string;
+        doc_count: number;
+      }>;
+    }>("GET", `/entities/${ref}/coverage`);
+  }
+
+  /** Rename a client's display name (e.g. one auto-created from a listing). */
+  async updateEntityName(ref: string, displayName: string) {
+    return this.request<{
+      status: string;
+      entity: { id: string; display_name: string };
+    }>("PATCH", `/entities/${ref}/name`, { display_name: displayName });
+  }
+
   async updateEntityTaxConfig(
     entityId: string,
     config: {
@@ -387,6 +424,12 @@ export class ApiClient {
       type: string | null;
     };
     entity_auto_detected?: boolean;
+    entity_created?: boolean;
+    entity_code?: string;
+    entity_name?: string;
+    distinct_doc_count?: number;
+    already_stored?: number | null;
+    to_download?: number | null;
     error?: string;
     message?: string;
   }> {
@@ -420,18 +463,7 @@ export class ApiClient {
         };
       }
 
-      return json as {
-        file_id: string;
-        row_count: number;
-        date_range: { start_date: string; end_date: string };
-        entity: {
-          id: string;
-          display_name: string | null;
-          identifier_suffix: string | null;
-          type: string | null;
-        };
-        entity_auto_detected: boolean;
-      };
+      return json;
     } catch (error) {
       return {
         error: "network_error",
@@ -443,19 +475,29 @@ export class ApiClient {
   async createJob(
     dianToken: string,
     jobData: {
-      entity_id?: string;
+      entity_id?: string; // entity UUID or its short code
       job_name?: string;
-      date_range: { start_date: string; end_date: string };
-      document_categories: string[];
-      consolidation_interval: string | { value: number; unit: string } | null;
+      // Optional for listing_source "stored_documents": the default is
+      // everything stored for the client, capped to its last 365 days.
+      date_range?: { start_date: string; end_date: string };
+      document_categories?: string[];
+      consolidation_interval?: string | { value: number; unit: string } | null;
       is_dev_job?: boolean; // Dev jobs use cached raw Excel (staging only)
       job_type?: "formularios" | "detallado";
-      listing_source?: "dian_scraping" | "user_uploaded_excel";
+      listing_source?:
+        | "dian_scraping"
+        | "user_uploaded_excel"
+        | "stored_documents";
       download_mode?: "token_http" | "public_portal_captcha";
       listing_excel_file_id?: string; // Required when listing_source is user_uploaded_excel
+      listing_excel_file_ids?: string[]; // Several listing files of the same client
     },
   ) {
-    return this.request("POST", "/jobs/create-job", {
+    return this.request<{
+      status?: string;
+      job_id?: string;
+      stored_selection?: { expected: number; stored: number };
+    }>("POST", "/jobs/create-job", {
       dian_token: dianToken,
       job_data: jobData,
       is_dev_job: jobData.is_dev_job, // Pass at top level for Backend

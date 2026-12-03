@@ -34,6 +34,19 @@ export {
   type EntityTaxConfig,
 } from "./hooks/use-entities";
 
+// Client hooks (client-centric app structure)
+export {
+  useClients,
+  useClientByCode,
+  useCoverage,
+  useRenameClient,
+  useAllJobs,
+  isFinished,
+  isRunning,
+  type Client,
+  type ClientJob,
+} from "./hooks/use-clients";
+
 // Job hooks
 export {
   useJobs,
@@ -89,6 +102,7 @@ export {
   useMarkJobAsFailed,
   useProvideToken,
   useUploadListingExcel,
+  type ListingUploadResult,
 } from "./mutations/job-mutations";
 
 // DIAN Email mutations

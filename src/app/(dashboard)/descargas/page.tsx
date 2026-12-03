@@ -1,0 +1,121 @@
+'use client'
+
+import { useState } from 'react'
+import Link from 'next/link'
+import { useRouter } from 'next/navigation'
+import { PostIt, type PostItLine } from '@/components/ak'
+import { SpreadsheetWindow } from '@/components/ak/spreadsheet-window'
+import { useAllJobs, useClients } from '@/lib/query'
+import { formatDate } from '@/lib/ak/coverage'
+import { describeJob, formatCount, todaysProgress } from '@/lib/ak/progress'
+
+export default function DescargasPage() {
+  const router = useRouter()
+  const { clients } = useClients()
+  const { data, isLoading } = useAllJobs()
+  const [openJob, setOpenJob] = useState<{ id: string; name: string } | null>(null)
+
+  const jobs = data?.jobs || []
+  const today = todaysProgress(jobs, clients)
+  const recent = jobs.slice(0, 20).map((j) => describeJob(j, clients))
+
+  const lines: PostItLine[] = today.map((p) => ({
+    key: p.job.id,
+    name: p.name.replace(/ (SAS|S\.A\.S\.?)( - .*)?$/i, ''),
+    value: p.finished
+      ? `${formatCount(p.done)} ✓`
+      : p.failed
+        ? 'no terminó'
+        : `${formatCount(p.done)} / ${formatCount(p.total)}`,
+    tone: p.finished ? 'ok' : 'go',
+  }))
+
+  return (
+    <section>
+      <div className="ak-kick">Descargas en curso</div>
+      <h1 className="ak-h1">Una línea por cliente</h1>
+
+      <div className="ak-prog">
+        <PostIt
+          title="Hoy"
+          lines={lines}
+          emptyText={isLoading ? 'cargando…' : 'Hoy no hay descargas.'}
+        />
+        <div className="ak-bars">
+          {recent.length === 0 ? (
+            <p className="ak-mono" style={{ color: 'var(--mute)' }}>
+              {isLoading ? 'Cargando…' : 'Todavía no hay descargas.'}
+            </p>
+          ) : (
+            recent.map((p) => (
+              <div className="b" key={p.job.id}>
+                <div className="t">
+                  <b>
+                    {p.code ? (
+                      <Link href={`/clientes/${p.code}`} style={{ textDecoration: 'none' }}>
+                        {p.name}
+                      </Link>
+                    ) : (
+                      p.name
+                    )}
+                  </b>
+                  <span
+                    className={p.finished ? 'ak-done' : p.failed ? 'ak-att' : 'ak-run'}
+                  >
+                    {p.finished ? 'listo' : p.failed ? 'no terminó' : `${p.percent} %`}
+                  </span>
+                </div>
+                <div className="ak-track">
+                  <i
+                    className={p.finished ? 'd' : undefined}
+                    style={{ width: `${p.percent}%` }}
+                  />
+                </div>
+                <div className="s">
+                  {p.phase} · {formatCount(p.done)}
+                  {p.total ? ` de ${formatCount(p.total)}` : ''} documentos ·{' '}
+                  {formatDate(p.job.completed_at || p.job.created_at)}
+                  {p.finished ? (
+                    <>
+                      {' · '}
+                      <button
+                        className="ak-link"
+                        type="button"
+                        onClick={() =>
+                          setOpenJob({ id: p.job.id, name: `${p.job.job_name}.xlsx` })
+                        }
+                      >
+                        Abrir Excel
+                      </button>
+                    </>
+                  ) : null}
+                  {' · '}
+                  <Link href={`/trabajos/${p.job.id}`}>ver detalle</Link>
+                </div>
+              </div>
+            ))
+          )}
+        </div>
+      </div>
+
+      <p style={{ marginTop: 30 }}>
+        <button
+          className="ak-link"
+          type="button"
+          onClick={() => router.push('/descargar-documentos')}
+        >
+          Subir más listados
+        </button>
+      </p>
+
+      {openJob ? (
+        <SpreadsheetWindow
+          jobId={openJob.id}
+          fileName={openJob.name}
+          startBig
+          onClose={() => setOpenJob(null)}
+        />
+      ) : null}
+    </section>
+  )
+}
