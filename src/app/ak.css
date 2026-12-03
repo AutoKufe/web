@@ -1137,3 +1137,24 @@
   color: #6a4b00;
   border: 1px solid #e0c372;
 }
+
+/* The "nothing pending" line only shows when no client raised an item. */
+.ak-attn .it ~ .ak-attn-empty {
+  display: none;
+}
+
+/* Cell contents are clipped so one long text does not widen the column. */
+.ak-win td .cv {
+  display: block;
+  max-width: 260px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ak-win td.n .cv {
+  text-align: right;
+}
+/* A formula the file carries without a cached value (Excel computes it). */
+.ak-win td.fm .cv {
+  color: #767676;
+  font-style: italic;
+}

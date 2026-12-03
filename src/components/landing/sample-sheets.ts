@@ -49,11 +49,11 @@ const DOC_TYPE: Record<string, string> = {
 
 /** Stable pseudo-CUFE so the server and the client render the same markup. */
 function cufe(seed: number): string {
-  let value = seed * 2654435761;
+  let value = (seed * 2654435761 + 97) >>> 0;
   let out = "";
   for (let i = 0; i < 12; i++) {
-    value = (value * 1103515245 + 12345) & 0x7fffffff;
-    out += "0123456789abcdef"[value % 16];
+    value = (Math.imul(value, 1103515245) + 12345) >>> 0;
+    out += "0123456789abcdef"[(value >>> 16) & 15];
   }
   return `${out}…`;
 }

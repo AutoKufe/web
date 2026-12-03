@@ -22,6 +22,23 @@ import { describeJob, formatCount, todaysProgress } from '@/lib/ak/progress'
 function ClientAttention({ client }: { client: Client }) {
   const { data: coverage } = useCoverage(client.code || undefined)
   const months = coverage?.months || []
+  const listings = coverage?.listings || []
+  if (!client.code || client.is_pseudo || !coverage) return null
+
+  if (listings.length === 0) {
+    return (
+      <div className="it">
+        <i className="m" />
+        <div>
+          <b>{client.display_name}</b>
+          <p>Todavía no has subido ningún listado de este cliente.</p>
+        </div>
+        <Link className="ak-link" href={`/descargar-documentos?cliente=${client.code}`}>
+          Subir listado
+        </Link>
+      </div>
+    )
+  }
   if (months.length === 0) return null
 
   const partial = months.find((m) => m.status === 'parcial')
@@ -140,7 +157,18 @@ export default function InicioPage() {
                 Todavía no tienes clientes. Sube un listado y se crean solos.
               </p>
             ) : (
-              clients.map((c) => <ClientAttention key={c.id} client={c} />)
+              <>
+                {clients.map((c) => (
+                  <ClientAttention key={c.id} client={c} />
+                ))}
+                <p
+                  className="ak-attn-empty"
+                  style={{ padding: '14px 0', fontSize: 14, color: 'var(--mute)' }}
+                >
+                  Nada pendiente: todos los meses cerrados están completos según tus
+                  listados.
+                </p>
+              </>
             )}
           </div>
         </div>

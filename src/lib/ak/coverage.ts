@@ -141,7 +141,11 @@ export function firstDayOf(month: string): string {
 
 export function formatDate(iso: string | null | undefined): string {
   if (!iso) return "—";
-  const d = new Date(iso);
+  // A plain YYYY-MM-DD is parsed as UTC midnight and would show the day
+  // before in Bogota, so date-only values are read as local.
+  const d = /^\d{4}-\d{2}-\d{2}$/.test(iso)
+    ? new Date(`${iso}T00:00:00`)
+    : new Date(iso);
   if (Number.isNaN(d.getTime())) return "—";
   return d.toLocaleDateString("es-CO", {
     day: "numeric",

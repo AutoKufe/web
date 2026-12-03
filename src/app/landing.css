@@ -1106,3 +1106,14 @@
 .lp section[id] {
   scroll-margin-top: 70px;
 }
+
+/* On a short desktop screen (1366x657) the first view must still show the
+   headline, the CTA, the case card and the sheet tabs without scrolling. */
+@media (min-width: 761px) and (max-height: 760px) {
+  .lp .win .grid {
+    height: 132px;
+  }
+  .lp .bottom {
+    padding-bottom: 36px;
+  }
+}

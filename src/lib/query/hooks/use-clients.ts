@@ -47,14 +47,39 @@ export const coverageKeys = {
   detail: (ref: string) => ["coverage", ref] as const,
 };
 
+/**
+ * The clients list asks for one coverage per client. The backend allows 60
+ * requests a minute per IP, so these are run a few at a time instead of all
+ * at once; with a 5-minute staleTime, moving between screens reuses them.
+ */
+const COVERAGE_CONCURRENCY = 4;
+let coverageRunning = 0;
+const coverageWaiting: Array<() => void> = [];
+
+async function withCoverageSlot<T>(run: () => Promise<T>): Promise<T> {
+  if (coverageRunning >= COVERAGE_CONCURRENCY) {
+    await new Promise<void>((resolve) => coverageWaiting.push(resolve));
+  }
+  coverageRunning += 1;
+  try {
+    return await run();
+  } finally {
+    coverageRunning -= 1;
+    coverageWaiting.shift()?.();
+  }
+}
+
 export function useCoverage(ref: string | undefined, enabled = true) {
   return useQuery<Coverage>({
     queryKey: coverageKeys.detail(ref!),
     enabled: enabled && !!ref,
-    staleTime: 60 * 1000,
+    staleTime: 5 * 60 * 1000,
     gcTime: gcTime.entities,
+    retry: 1,
     queryFn: async () => {
-      const response = await apiClient.getEntityCoverage(ref!);
+      const response = await withCoverageSlot(() =>
+        apiClient.getEntityCoverage(ref!),
+      );
       if (response.error) {
         throw new Error(response.message || "Error leyendo la cobertura");
       }

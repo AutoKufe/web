@@ -46,6 +46,7 @@ function DashboardContent({ children }: { children: React.ReactNode }) {
     return null
   }
 
+  const realClients = clients.filter((c) => !c.is_pseudo).length
   const planName = subscription?.plan
     ? subscription.plan.charAt(0).toUpperCase() + subscription.plan.slice(1)
     : null
@@ -72,9 +73,13 @@ function DashboardContent({ children }: { children: React.ReactNode }) {
           <div className="ak-acct">
             {user.email}
             <br />
-            {planName ? <b>Plan {planName}</b> : <b>Plan</b>}
-            {' · '}
-            {clients.length} {clients.length === 1 ? 'cliente' : 'clientes'}
+            {planName ? (
+              <>
+                <b>Plan {planName}</b>
+                {' · '}
+              </>
+            ) : null}
+            {realClients} {realClients === 1 ? 'cliente' : 'clientes'}
           </div>
           <NotificationBell />
           <div style={{ position: 'relative' }}>

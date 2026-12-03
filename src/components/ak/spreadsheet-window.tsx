@@ -282,13 +282,19 @@ export function SpreadsheetWindow({
                 {row.map((cell, c) => (
                   <td
                     key={c}
-                    className={`${cell.numeric ? "n" : ""} ${
-                      selected && selected.r === r && selected.c === c ? "sel" : ""
-                    }`}
+                    className={[
+                      cell.numeric ? "n" : "",
+                      !cell.text && cell.formula ? "fm" : "",
+                      selected && selected.r === r && selected.c === c ? "sel" : "",
+                    ]
+                      .filter(Boolean)
+                      .join(" ")}
                     onClick={() => setSelected({ r, c })}
-                    title={cell.text}
+                    title={cell.formula || cell.text}
                   >
-                    {cell.text}
+                    {/* Core writes live formulas without a cached value, so a
+                        formula cell shows its formula until Excel computes it. */}
+                    <span className="cv">{cell.text || cell.formula || ""}</span>
                   </td>
                 ))}
               </tr>
