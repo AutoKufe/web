@@ -1,300 +1,267 @@
 'use client'
 
+import { useState } from 'react'
 import Link from 'next/link'
-import { useAuth } from '@/lib/auth/context'
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
-import { Button } from '@/components/ui/button'
-import { Badge } from '@/components/ui/badge'
+import { useRouter } from 'next/navigation'
+import { PostIt, type PostItLine } from '@/components/ak'
+import { SpreadsheetWindow } from '@/components/ak/spreadsheet-window'
+import { useAllJobs, useClients, useCoverage, type Client } from '@/lib/query'
 import {
-  Building2,
-  FileText,
-  TrendingUp,
-  AlertCircle,
-  Plus,
-  ArrowRight,
-  CheckCircle2,
-  Clock,
-  XCircle,
-  Info
-} from 'lucide-react'
-import {
-  useUsage,
-  useRecentJobs,
-  useEntitiesSelector,
-} from '@/lib/query'
-import {
-  DashboardStatsSkeleton,
-  DashboardJobsSkeleton,
-  DashboardEntitiesSkeleton,
-} from '@/components/skeletons'
+  MONTHS_LONG,
+  formatDate,
+  formatNumber,
+  monthIndex,
+  monthLongLabel,
+} from '@/lib/ak/coverage'
+import { describeJob, formatCount, todaysProgress } from '@/lib/ak/progress'
 
-export default function DashboardPage() {
-  const { user, loading: authLoading } = useAuth()
+/**
+ * One line of "Necesita tu atención" per client: the month that most needs a
+ * new listing, read from the coverage endpoint.
+ */
+function ClientAttention({ client }: { client: Client }) {
+  const { data: coverage } = useCoverage(client.code || undefined)
+  const months = coverage?.months || []
+  const listings = coverage?.listings || []
+  if (!client.code || client.is_pseudo || !coverage) return null
 
-  // React Query hooks - all run in parallel
-  const { data: usage, isLoading: usageLoading } = useUsage()
-  const { data: jobsData, isLoading: jobsLoading } = useRecentJobs(5)
-  const { data: entitiesData, isLoading: entitiesLoading } = useEntitiesSelector()
-
-  const recentJobs = jobsData?.jobs || []
-  const recentEntities = entitiesData?.entities?.slice(0, 5) || []
-  const totalEntities = entitiesData?.totalCount || 0
-
-  const getStatusIcon = (status: string) => {
-    switch (status) {
-      case 'completed':
-        return <CheckCircle2 className="h-4 w-4 text-green-500" />
-      case 'processing':
-      case 'pending':
-        return <Clock className="h-4 w-4 text-yellow-500" />
-      case 'failed':
-        return <XCircle className="h-4 w-4 text-red-500" />
-      default:
-        return <Clock className="h-4 w-4 text-muted-foreground" />
-    }
-  }
-
-  const getStatusBadge = (status: string) => {
-    const config: Record<string, { variant: 'default' | 'secondary' | 'destructive' | 'outline'; label: string }> = {
-      completed: { variant: 'default', label: 'Completado' },
-      processing: { variant: 'secondary', label: 'Procesando' },
-      pending: { variant: 'outline', label: 'Pendiente' },
-      failed: { variant: 'destructive', label: 'Fallido' },
-    }
-    const { variant, label } = config[status] || { variant: 'outline' as const, label: status }
-    return <Badge variant={variant}>{label}</Badge>
-  }
-
-  const usagePercentage = usage ? Math.round((usage.docs_used / usage.docs_limit) * 100) : 0
-
-  // Show skeleton while auth is loading
-  if (authLoading) {
+  if (listings.length === 0) {
     return (
-      <div className="space-y-6">
-        <div className="animate-pulse space-y-4">
-          <div className="h-8 bg-muted rounded w-48" />
-          <DashboardStatsSkeleton />
+      <div className="it">
+        <i className="m" />
+        <div>
+          <b>{client.display_name}</b>
+          <p>Todavía no has subido ningún listado de este cliente.</p>
         </div>
+        <Link className="ak-link" href={`/descargar-documentos?cliente=${client.code}`}>
+          Subir listado
+        </Link>
       </div>
     )
   }
+  if (months.length === 0) return null
+
+  const partial = months.find((m) => m.status === 'parcial')
+  const old = months.find((m) => m.status === 'listado_viejo')
+  const noneMonths = months.filter((m) => m.status === 'sin_listado')
+
+  let text: string | null = null
+  let tone: 'coral' | 'mango' = 'coral'
+  let label = 'Ver cliente'
+  let month: string | null = null
+
+  if (partial) {
+    month = partial.month
+    text = `${monthLongLabel(partial.month)} parcial: ${formatNumber(partial.stored)} de ${formatNumber(
+      partial.expected,
+    )} documentos guardados.`
+    label = `Ver ${MONTHS_LONG[monthIndex(partial.month)]}`
+  } else if (old) {
+    month = old.month
+    text = `${monthLongLabel(old.month)}: el listado se tomó el ${formatDate(
+      old.last_listing_at,
+    )}, antes de cerrar el mes. Pueden faltar notas de los últimos días.`
+    label = 'Actualizar listado'
+  } else if (noneMonths.length > 0) {
+    month = noneMonths[0].month
+    tone = 'mango'
+    const names = noneMonths.map((m) => MONTHS_LONG[monthIndex(m.month)])
+    text =
+      names.length === 1
+        ? `${monthLongLabel(noneMonths[0].month)} sin listado.`
+        : `${names[0]} a ${names[names.length - 1]} sin listado.`
+  }
+
+  if (!text) return null
 
   return (
-    <div className="space-y-6">
-      {/* Header */}
-      <div className="flex items-center justify-between">
+    <div className="it">
+      <i className={tone === 'mango' ? 'm' : undefined} />
+      <div>
+        <b>{client.display_name}</b>
+        <p>{text}</p>
+      </div>
+      <Link
+        className="ak-link"
+        href={`/clientes/${client.code}${month ? `#${month}` : ''}`}
+      >
+        {label}
+      </Link>
+    </div>
+  )
+}
+
+export default function InicioPage() {
+  const router = useRouter()
+  const { clients } = useClients()
+  const { data: jobsData, isLoading } = useAllJobs()
+  const [openJob, setOpenJob] = useState<{ id: string; name: string } | null>(null)
+
+  const jobs = jobsData?.jobs || []
+  const progress = todaysProgress(jobs, clients)
+  const excels = jobs.filter((j) => j.status === 'completed').slice(0, 8)
+
+  const lines: PostItLine[] = progress.map((p) => ({
+    key: p.job.id,
+    name: p.name.replace(/ (SAS|S\.A\.S\.?)( - .*)?$/i, ''),
+    value: p.finished
+      ? `${formatCount(p.done)} ✓`
+      : p.failed
+        ? 'no terminó'
+        : `${formatCount(p.done)} / ${formatCount(p.total)}`,
+    tone: p.finished ? 'ok' : p.failed ? 'go' : 'go',
+    onClick: () => router.push('/descargas'),
+  }))
+
+  const today = new Date().toLocaleDateString('es-CO', {
+    weekday: 'long',
+    day: 'numeric',
+    month: 'long',
+  })
+
+  return (
+    <section>
+      <div className="ak-kick">Inicio · {today}</div>
+      <h1 className="ak-h1">Así van tus clientes</h1>
+
+      <div className="ak-home">
         <div>
-          <h1 className="text-3xl font-bold">Dashboard</h1>
-          <p className="text-muted-foreground">
-            Resumen de tu actividad en AutoKufe
+          <PostIt
+            title="Descargas de hoy"
+            lines={lines}
+            emptyText={isLoading ? 'cargando…' : 'Hoy no hay descargas.'}
+            footer={
+              lines.length ? (
+                <button
+                  className="more"
+                  type="button"
+                  onClick={() => router.push('/descargas')}
+                >
+                  ver detalle de cada uno
+                </button>
+              ) : null
+            }
+          />
+        </div>
+        <div>
+          <div className="ak-row">
+            <h2 className="ak-h2">Necesita tu atención</h2>
+            <span className="ak-sp" />
+            <span className="ak-mono" style={{ fontSize: 12, color: 'var(--mute)' }}>
+              según la cobertura por mes de cada cliente
+            </span>
+          </div>
+          <div className="ak-attn" style={{ marginTop: 12 }}>
+            {clients.length === 0 ? (
+              <p style={{ padding: '14px 0', fontSize: 14, color: 'var(--mute)' }}>
+                Todavía no tienes clientes. Sube un listado y se crean solos.
+              </p>
+            ) : (
+              <>
+                {clients.map((c) => (
+                  <ClientAttention key={c.id} client={c} />
+                ))}
+                <p
+                  className="ak-attn-empty"
+                  style={{ padding: '14px 0', fontSize: 14, color: 'var(--mute)' }}
+                >
+                  Nada pendiente: todos los meses cerrados están completos según tus
+                  listados.
+                </p>
+              </>
+            )}
+          </div>
+        </div>
+      </div>
+
+      <div className="ak-drop">
+        <div>
+          <h2>Subir listados de la DIAN</h2>
+          <p>
+            Arrastra uno o varios Excel de listado (de uno o de varios clientes). Cada
+            archivo se asigna a su cliente por el NIT que trae adentro; las fechas salen
+            del archivo. Lo que ya está guardado no se vuelve a bajar.
           </p>
         </div>
-        <Link href="/trabajos/nuevo">
-          <Button className="gap-2">
-            <Plus className="h-4 w-4" />
-            Nuevo Trabajo
-          </Button>
+        <Link className="ak-cta" href="/descargar-documentos">
+          Subir listados
         </Link>
       </div>
 
-      {/* Stats Cards */}
-      {usageLoading || entitiesLoading || jobsLoading ? (
-        <DashboardStatsSkeleton />
-      ) : (
-        <div className="grid gap-4 md:grid-cols-3">
-          {/* Usage Card */}
-          <Card>
-            <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-1">
-              <div className="flex items-center gap-2">
-                <CardTitle className="text-sm font-medium">
-                  Uso mensual
-                </CardTitle>
-                <div className="group relative">
-                  <Info className="h-3.5 w-3.5 text-muted-foreground cursor-help" />
-                  <div className="absolute bottom-full left-1/2 -translate-x-1/2 mb-2 hidden group-hover:block w-64 p-3 bg-popover text-popover-foreground text-xs rounded-md shadow-md border z-10">
-                    <p className="font-semibold mb-1">Que cuenta como uso?</p>
-                    <p>Solo los documentos que descargamos de la DIAN cuentan para tu limite mensual. Procesar o regenerar reportes no consume limite adicional.</p>
-                  </div>
-                </div>
-              </div>
-              <TrendingUp className="h-4 w-4 text-muted-foreground" />
-            </CardHeader>
-            <CardContent className="pt-0">
-              <div className="text-2xl font-bold">
-                {usage?.docs_used?.toLocaleString() || 0}
-                <span className="text-sm font-normal text-muted-foreground">
-                  {' '}/ {usage?.docs_limit?.toLocaleString() || 0}
-                </span>
-              </div>
-              <div className="mt-2">
-                <div className="h-2 w-full bg-secondary rounded-full overflow-hidden">
-                  <div
-                    className={`h-full transition-all ${
-                      usagePercentage >= 90
-                        ? 'bg-destructive'
-                        : usagePercentage >= 70
-                        ? 'bg-yellow-500'
-                        : 'bg-primary'
-                    }`}
-                    style={{ width: `${Math.min(usagePercentage, 100)}%` }}
-                  />
-                </div>
-                <p className="text-xs text-muted-foreground mt-1">
-                  {usagePercentage}% usado - Plan {usage?.plan || 'free'}
-                </p>
-              </div>
-            </CardContent>
-          </Card>
-
-          {/* Entities Card */}
-          <Card>
-            <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-1">
-              <CardTitle className="text-sm font-medium">
-                Entidades registradas
-              </CardTitle>
-              <Building2 className="h-4 w-4 text-muted-foreground" />
-            </CardHeader>
-            <CardContent className="pt-0">
-              <div className="text-2xl font-bold">{totalEntities}</div>
-              <p className="text-xs text-muted-foreground">
-                {recentEntities.length > 0
-                  ? `${recentEntities.length} mas ${recentEntities.length === 1 ? 'reciente' : 'recientes'}`
-                  : 'Sin entidades'}
-              </p>
-              <Link href="/entidades">
-                <Button variant="link" className="px-0 h-auto text-xs">
-                  Ver todas <ArrowRight className="h-3 w-3 ml-1" />
-                </Button>
-              </Link>
-            </CardContent>
-          </Card>
-
-          {/* Jobs Card */}
-          <Card>
-            <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-1">
-              <CardTitle className="text-sm font-medium">
-                Jobs recientes
-              </CardTitle>
-              <FileText className="h-4 w-4 text-muted-foreground" />
-            </CardHeader>
-            <CardContent className="pt-0">
-              <div className="text-2xl font-bold">{recentJobs.length}</div>
-              <p className="text-xs text-muted-foreground">
-                {recentJobs.filter(j => j.status === 'completed').length} completados
-              </p>
-              <Link href="/trabajos">
-                <Button variant="link" className="px-0 h-auto text-xs">
-                  Ver todos <ArrowRight className="h-3 w-3 ml-1" />
-                </Button>
-              </Link>
-            </CardContent>
-          </Card>
+      <div style={{ marginTop: 40 }}>
+        <div className="ak-row">
+          <h2 className="ak-h2">Excel generados</h2>
+          <span className="ak-sp" />
+          <Link className="ak-link" href="/clientes">
+            Generar uno nuevo desde un cliente
+          </Link>
         </div>
-      )}
+        <table className="ak-tbl">
+          <thead>
+            <tr>
+              <th>Archivo</th>
+              <th>Cliente</th>
+              <th className="ak-hidem">Contenido</th>
+              <th>Fecha</th>
+              <th />
+            </tr>
+          </thead>
+          <tbody>
+            {excels.length === 0 ? (
+              <tr>
+                <td colSpan={5} style={{ color: 'var(--mute)', fontSize: 14 }}>
+                  Todavía no hay Excel generados.
+                </td>
+              </tr>
+            ) : (
+              excels.map((j) => {
+                const d = describeJob(j, clients)
+                const cats = Array.isArray(j.document_categories)
+                  ? j.document_categories.join(', ')
+                  : j.document_categories || 'todo'
+                return (
+                  <tr key={j.id}>
+                    <td className="ak-mono" style={{ fontSize: 13 }}>
+                      {j.job_name}.xlsx
+                    </td>
+                    <td>
+                      {d.code ? (
+                        <Link href={`/clientes/${d.code}`}>{d.name}</Link>
+                      ) : (
+                        d.name
+                      )}
+                    </td>
+                    <td className="ak-hidem" style={{ fontSize: 13, color: '#3d4b45' }}>
+                      {formatNumber(d.done)} documentos · {cats}
+                    </td>
+                    <td className="ak-mono" style={{ fontSize: 13 }}>
+                      {formatDate(j.completed_at || j.created_at)}
+                    </td>
+                    <td>
+                      <button
+                        className="ak-link"
+                        type="button"
+                        onClick={() => setOpenJob({ id: j.id, name: `${j.job_name}.xlsx` })}
+                      >
+                        Abrir
+                      </button>
+                    </td>
+                  </tr>
+                )
+              })
+            )}
+          </tbody>
+        </table>
+      </div>
 
-      {/* Recent Jobs */}
-      <Card>
-        <CardHeader>
-          <div className="flex items-center justify-between">
-            <div>
-              <CardTitle>Jobs Recientes</CardTitle>
-              <CardDescription>
-                Tus ultimos trabajos de procesamiento
-              </CardDescription>
-            </div>
-            <Link href="/trabajos">
-              <Button variant="outline" size="sm">
-                Ver todos
-              </Button>
-            </Link>
-          </div>
-        </CardHeader>
-        <CardContent>
-          {jobsLoading ? (
-            <DashboardJobsSkeleton rows={3} />
-          ) : recentJobs.length === 0 ? (
-            <div className="text-center py-8">
-              <FileText className="h-12 w-12 mx-auto text-muted-foreground mb-4" />
-              <p className="text-muted-foreground mb-4">No tienes trabajos aun</p>
-              <Link href="/trabajos/nuevo">
-                <Button>
-                  <Plus className="h-4 w-4 mr-2" />
-                  Crear primer trabajo
-                </Button>
-              </Link>
-            </div>
-          ) : (
-            <div className="space-y-4">
-              {recentJobs.map((job) => (
-                <div
-                  key={job.id}
-                  className="flex items-center justify-between p-4 border rounded-lg hover:bg-muted/50 transition-colors"
-                >
-                  <div className="flex items-center gap-3">
-                    {getStatusIcon(job.status)}
-                    <div>
-                      <p className="font-medium">{job.job_name}</p>
-                      <p className="text-sm text-muted-foreground">
-                        {job.entity_name || 'Entidad'} - {new Date(job.created_at).toLocaleDateString()}
-                      </p>
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    {getStatusBadge(job.status)}
-                    <Link href={`/trabajos/${job.id}`}>
-                      <Button variant="ghost" size="sm">
-                        Ver
-                      </Button>
-                    </Link>
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-        </CardContent>
-      </Card>
-
-      {/* Recent Entities */}
-      {!entitiesLoading && recentEntities.length > 0 && (
-        <Card>
-          <CardHeader>
-            <div className="flex items-center justify-between">
-              <div>
-                <CardTitle>Entidades Recientes</CardTitle>
-                <CardDescription>
-                  Tus entidades registradas
-                </CardDescription>
-              </div>
-              <Link href="/entidades">
-                <Button variant="outline" size="sm">
-                  Ver todas
-                </Button>
-              </Link>
-            </div>
-          </CardHeader>
-          <CardContent>
-            <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
-              {recentEntities.map((entity) => (
-                <Link key={entity.id} href={`/entidades/${entity.id}`}>
-                  <div className="p-4 border rounded-lg hover:bg-muted/50 transition-colors cursor-pointer">
-                    <div className="flex items-center gap-3">
-                      <Building2 className="h-8 w-8 text-muted-foreground" />
-                      <div className="min-w-0">
-                        <p className="font-medium truncate">{entity.display_name}</p>
-                        {entity.identifier_suffix && (
-                          <p className="text-sm text-muted-foreground font-mono">
-                            ****{entity.identifier_suffix}
-                          </p>
-                        )}
-                      </div>
-                    </div>
-                  </div>
-                </Link>
-              ))}
-            </div>
-          </CardContent>
-        </Card>
-      )}
-    </div>
+      {openJob ? (
+        <SpreadsheetWindow
+          jobId={openJob.id}
+          fileName={openJob.name}
+          startBig
+          onClose={() => setOpenJob(null)}
+        />
+      ) : null}
+    </section>
   )
 }

@@ -9,14 +9,18 @@ interface CreateJobData {
   jobData: {
     entity_id?: string;
     job_name?: string;
-    date_range: { start_date: string; end_date: string };
-    document_categories: string[];
-    consolidation_interval: string | { value: number; unit: string } | null;
+    date_range?: { start_date: string; end_date: string };
+    document_categories?: string[];
+    consolidation_interval?: string | { value: number; unit: string } | null;
     is_dev_job?: boolean;
     job_type?: "formularios" | "detallado";
-    listing_source?: "dian_scraping" | "user_uploaded_excel";
+    listing_source?:
+      | "dian_scraping"
+      | "user_uploaded_excel"
+      | "stored_documents";
     download_mode?: "token_http" | "public_portal_captcha";
     listing_excel_file_id?: string;
+    listing_excel_file_ids?: string[];
   };
 }
 
@@ -45,6 +49,27 @@ export class EntityNotDetectedError extends Error {
   }
 }
 
+export interface ListingUploadResult {
+  file_id: string;
+  row_count: number;
+  date_range: { start_date: string; end_date: string };
+  entity: {
+    id: string;
+    display_name: string | null;
+    identifier_suffix: string | null;
+    type: string | null;
+  };
+  entity_auto_detected: boolean;
+  /** true when the NIT matched no client and one was created ("cliente nuevo") */
+  entity_created?: boolean;
+  entity_code?: string;
+  entity_name?: string;
+  distinct_doc_count?: number;
+  /** null when indexing failed; the upload still succeeded */
+  already_stored?: number | null;
+  to_download?: number | null;
+}
+
 export function useUploadListingExcel() {
   return useMutation({
     mutationFn: async ({
@@ -65,18 +90,7 @@ export function useUploadListingExcel() {
         throw new Error(response.message || "Error subiendo el Excel");
       }
 
-      return response as {
-        file_id: string;
-        row_count: number;
-        date_range: { start_date: string; end_date: string };
-        entity: {
-          id: string;
-          display_name: string | null;
-          identifier_suffix: string | null;
-          type: string | null;
-        };
-        entity_auto_detected: boolean;
-      };
+      return response as ListingUploadResult;
     },
   });
 }
@@ -106,6 +120,7 @@ export function useCreateJob() {
         success: boolean;
         job_id: string;
         message: string;
+        stored_selection?: { expected: number; stored: number };
       };
     },
     onSuccess: () => {

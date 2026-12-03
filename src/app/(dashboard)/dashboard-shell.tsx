@@ -4,40 +4,29 @@ import { useEffect, useState } from 'react'
 import { useRouter, usePathname } from 'next/navigation'
 import Link from 'next/link'
 import { useAuth } from '@/lib/auth/context'
-import { Button } from '@/components/ui/button'
-import { Avatar, AvatarFallback } from '@/components/ui/avatar'
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from '@/components/ui/dropdown-menu'
-import {
-  LayoutDashboard,
-  Building2,
-  FileText,
-  Plus,
-  LogOut,
-  User,
-  Menu,
-  X,
-  Mail
-} from 'lucide-react'
+import { useClients, useSubscription } from '@/lib/query'
 import { NotificationBell } from '@/components/notification-bell'
 
+// Nav of the client-centric app (docs/ideas/app-ia-redesign.md).
+// `match` decides which tab is lit for the screens that hang off a section.
 const navigation = [
-  { name: 'Dashboard', href: '/dashboard', icon: LayoutDashboard },
-  { name: 'Entidades', href: '/entidades', icon: Building2 },
-  { name: 'Trabajos', href: '/trabajos', icon: FileText },
-  { name: 'DIAN Emails', href: '/dian-emails', icon: Mail },
+  { name: 'Inicio', href: '/dashboard', match: ['/dashboard'] },
+  {
+    name: 'Clientes',
+    href: '/clientes',
+    match: ['/clientes', '/generar-excel', '/descargar-documentos'],
+  },
+  { name: 'Descargas en curso', href: '/descargas', match: ['/descargas', '/trabajos'] },
+  { name: 'Cuenta', href: '/profile', match: ['/profile'] },
 ]
 
 function DashboardContent({ children }: { children: React.ReactNode }) {
   const { user, loading, signOut } = useAuth()
-  const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
   const router = useRouter()
   const pathname = usePathname()
+  const { clients } = useClients()
+  const { data: subscription } = useSubscription()
+  const [menuOpen, setMenuOpen] = useState(false)
 
   useEffect(() => {
     if (!loading && !user) {
@@ -47,8 +36,8 @@ function DashboardContent({ children }: { children: React.ReactNode }) {
 
   if (loading) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-background">
-        <div className="animate-pulse text-muted-foreground">Cargando...</div>
+      <div className="ak" style={{ minHeight: '100vh', display: 'grid', placeItems: 'center' }}>
+        <span className="ak-mono" style={{ color: 'var(--mute)' }}>Cargando…</span>
       </div>
     )
   }
@@ -57,129 +46,108 @@ function DashboardContent({ children }: { children: React.ReactNode }) {
     return null
   }
 
+  const realClients = clients.filter((c) => !c.is_pseudo).length
+  const planName = subscription?.plan
+    ? subscription.plan.charAt(0).toUpperCase() + subscription.plan.slice(1)
+    : null
+
   return (
-    <div className="min-h-screen bg-background">
-      {/* Header */}
-      <header className="sticky top-0 z-50 w-full border-b bg-background/95 backdrop-blur supports-[backdrop-filter]:bg-background/60">
-        <div className="mx-auto w-full max-w-7xl px-4 sm:px-6 lg:px-8 flex h-14 items-center">
-          {/* Mobile menu button */}
-          <Button
-            variant="ghost"
-            size="icon"
-            className="md:hidden mr-2"
-            onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
-          >
-            {mobileMenuOpen ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}
-          </Button>
-
-          {/* Logo */}
-          <Link href="/dashboard" className="flex items-center space-x-2 mr-6">
-            <span className="font-bold text-xl">AutoKufe</span>
+    <div className="ak" style={{ minHeight: '100vh', background: 'var(--paper)' }}>
+      <header className="ak-bar">
+        <div className="in">
+          <Link className="ak-brand" href="/dashboard">
+            AutoKufe
           </Link>
-
-          {/* Desktop Navigation */}
-          <nav className="hidden md:flex items-center space-x-1 flex-1">
+          <nav className="ak-nav">
             {navigation.map((item) => {
-              const isActive = pathname === item.href || pathname.startsWith(item.href + '/')
+              const active = item.match.some(
+                (m) => pathname === m || pathname.startsWith(m + '/'),
+              )
               return (
-                <Link key={item.name} href={item.href}>
-                  <Button
-                    variant={isActive ? 'secondary' : 'ghost'}
-                    size="sm"
-                    className="gap-2"
-                  >
-                    <item.icon className="h-4 w-4" />
-                    {item.name}
-                  </Button>
+                <Link key={item.name} href={item.href} className={active ? 'on' : undefined}>
+                  {item.name}
                 </Link>
               )
             })}
           </nav>
-
-          {/* Actions */}
-          <div className="flex items-center space-x-2 ml-auto">
-            <Link href="/trabajos/nuevo">
-              <Button size="sm" className="gap-2">
-                <Plus className="h-4 w-4" />
-                <span className="hidden sm:inline">Nuevo Trabajo</span>
-              </Button>
-            </Link>
-
-            <NotificationBell />
-
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <Button variant="ghost" size="icon" className="relative">
-                  <Avatar className="h-8 w-8">
-                    <AvatarFallback>
-                      {user.email.charAt(0).toUpperCase()}
-                    </AvatarFallback>
-                  </Avatar>
-                </Button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="end" className="w-56">
-                <div className="px-2 py-1.5">
-                  <p className="text-sm font-medium">{user.email}</p>
-                  <p className="text-xs text-muted-foreground truncate">
-                    ID: {user.id.slice(0, 8)}...
-                  </p>
-                </div>
-                <DropdownMenuSeparator />
-                <DropdownMenuItem asChild>
-                  <Link href="/profile" className="cursor-pointer">
-                    <User className="mr-2 h-4 w-4" />
-                    Perfil
-                  </Link>
-                </DropdownMenuItem>
-                <DropdownMenuSeparator />
-                <DropdownMenuItem onClick={signOut} className="cursor-pointer text-destructive">
-                  <LogOut className="mr-2 h-4 w-4" />
+          <div className="ak-acct">
+            {user.email}
+            <br />
+            {planName ? (
+              <>
+                <b>Plan {planName}</b>
+                {' · '}
+              </>
+            ) : null}
+            {realClients} {realClients === 1 ? 'cliente' : 'clientes'}
+          </div>
+          <NotificationBell />
+          <div style={{ position: 'relative' }}>
+            <button
+              type="button"
+              onClick={() => setMenuOpen((v) => !v)}
+              aria-label="Menú de la cuenta"
+              style={{
+                background: 'var(--mango)',
+                color: 'var(--green)',
+                border: 0,
+                width: 32,
+                height: 32,
+                fontFamily: 'var(--font-fraunces), serif',
+                fontWeight: 900,
+              }}
+            >
+              {user.email.charAt(0).toUpperCase()}
+            </button>
+            {menuOpen ? (
+              <div
+                style={{
+                  position: 'absolute',
+                  right: 0,
+                  top: 38,
+                  background: 'var(--sheet-paper)',
+                  color: 'var(--ink)',
+                  border: '1px solid var(--line)',
+                  boxShadow: '0 12px 28px rgba(0,0,0,.2)',
+                  minWidth: 190,
+                  zIndex: 50,
+                }}
+              >
+                <Link
+                  href="/profile"
+                  onClick={() => setMenuOpen(false)}
+                  style={{ display: 'block', padding: '10px 14px', textDecoration: 'none', fontSize: 14 }}
+                >
+                  Cuenta
+                </Link>
+                <button
+                  type="button"
+                  onClick={signOut}
+                  style={{
+                    display: 'block',
+                    width: '100%',
+                    textAlign: 'left',
+                    padding: '10px 14px',
+                    border: 0,
+                    borderTop: '1px solid var(--line)',
+                    background: 'none',
+                    color: 'var(--coral)',
+                    fontSize: 14,
+                  }}
+                >
                   Cerrar sesión
-                </DropdownMenuItem>
-              </DropdownMenuContent>
-            </DropdownMenu>
+                </button>
+              </div>
+            ) : null}
           </div>
         </div>
-
-        {/* Mobile Navigation */}
-        {mobileMenuOpen && (
-          <div className="md:hidden border-t">
-            <nav className="mx-auto w-full max-w-7xl px-4 sm:px-6 lg:px-8 py-2 space-y-1">
-              {navigation.map((item) => {
-                const isActive = pathname === item.href || pathname.startsWith(item.href + '/')
-                return (
-                  <Link
-                    key={item.name}
-                    href={item.href}
-                    onClick={() => setMobileMenuOpen(false)}
-                  >
-                    <Button
-                      variant={isActive ? 'secondary' : 'ghost'}
-                      className="w-full justify-start gap-2"
-                    >
-                      <item.icon className="h-4 w-4" />
-                      {item.name}
-                    </Button>
-                  </Link>
-                )
-              })}
-            </nav>
-          </div>
-        )}
       </header>
 
-      {/* Main Content */}
-      <main className="mx-auto w-full max-w-7xl px-4 sm:px-6 lg:px-8 py-6">
-        {children}
-      </main>
+      <main className="ak-main">{children}</main>
     </div>
   )
 }
 
-export function DashboardShell({
-  children,
-}: {
-  children: React.ReactNode
-}) {
+export function DashboardShell({ children }: { children: React.ReactNode }) {
   return <DashboardContent>{children}</DashboardContent>
 }

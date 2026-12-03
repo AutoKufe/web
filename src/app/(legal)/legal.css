@@ -1,0 +1,487 @@
+/*
+ * Public legal pages (términos, privacidad, tratamiento de datos).
+ * Tokens and type come from web/DESIGN.md: paper background, Fraunces
+ * headings, Archivo body, DM Mono labels, square corners everywhere.
+ * Every rule is scoped under `.lg` so it never leaks into the app.
+ */
+
+.lg {
+  background: var(--paper);
+  color: var(--ink);
+  font-family: var(--font-archivo), sans-serif;
+  font-size: 17px;
+  line-height: 1.6;
+  min-height: 100vh;
+}
+
+.lg *,
+.lg *::before,
+.lg *::after {
+  border-radius: 0;
+}
+
+.lg .sx {
+  max-width: 1280px;
+  margin: 0 auto;
+  padding: 0 var(--pad);
+}
+
+/* ---------- top band ---------- */
+
+.lg .top {
+  background: var(--green);
+  color: var(--paper);
+  padding: 22px 0;
+}
+
+.lg .top .sx {
+  display: flex;
+  align-items: baseline;
+  gap: 28px;
+  flex-wrap: wrap;
+}
+
+.lg .brand {
+  font-family: var(--font-fraunces), serif;
+  font-weight: 900;
+  font-size: 24px;
+  letter-spacing: -0.02em;
+  color: var(--paper);
+  text-decoration: none;
+}
+
+.lg .brand span {
+  color: var(--mango);
+}
+
+.lg .top nav {
+  display: flex;
+  gap: 22px;
+  flex-wrap: wrap;
+  font-family: var(--font-dm-mono), monospace;
+  font-size: 12px;
+  letter-spacing: 1.2px;
+  text-transform: uppercase;
+}
+
+.lg .top nav a {
+  color: rgba(244, 237, 220, 0.72);
+  text-decoration: none;
+  padding-bottom: 3px;
+  border-bottom: 1px solid transparent;
+}
+
+.lg .top nav a:hover {
+  color: var(--paper);
+  border-bottom-color: var(--mango);
+}
+
+.lg .top nav a[aria-current='page'] {
+  color: var(--paper);
+  border-bottom-color: var(--mango);
+}
+
+/* ---------- head ---------- */
+
+.lg .head {
+  padding: 56px 0 36px;
+  border-bottom: 1px solid var(--line);
+}
+
+.lg .kicker {
+  font-family: var(--font-dm-mono), monospace;
+  font-size: 12px;
+  letter-spacing: 2px;
+  text-transform: uppercase;
+  color: var(--coral);
+  margin: 0 0 16px;
+}
+
+.lg h1 {
+  font-family: var(--font-fraunces), serif;
+  font-weight: 900;
+  font-size: clamp(34px, 5.2vw, 58px);
+  line-height: 1.05;
+  letter-spacing: -0.03em;
+  margin: 0 0 18px;
+  max-width: 20ch;
+}
+
+.lg h1 em {
+  font-style: normal;
+  color: var(--mango);
+  background: var(--green);
+  padding: 0 0.18em;
+}
+
+.lg .lede {
+  max-width: 62ch;
+  font-size: 19px;
+  margin: 0;
+  color: var(--ink);
+}
+
+/* "Última revisión / no revisado por un abogado" — never hidden */
+.lg .stamp {
+  margin-top: 28px;
+  border-left: 4px solid var(--coral);
+  background: var(--sheet-paper);
+  padding: 14px 18px;
+  font-family: var(--font-dm-mono), monospace;
+  font-size: 13px;
+  line-height: 1.55;
+  max-width: 70ch;
+}
+
+.lg .stamp b {
+  font-weight: 500;
+  color: var(--coral);
+}
+
+/* ---------- body: index + prose ---------- */
+
+.lg .wrap {
+  display: grid;
+  grid-template-columns: 232px minmax(0, 1fr);
+  gap: 64px;
+  padding: 48px 0 72px;
+  align-items: start;
+}
+
+.lg .toc {
+  position: sticky;
+  top: 24px;
+  font-family: var(--font-dm-mono), monospace;
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.lg .toc p {
+  margin: 0 0 14px;
+  letter-spacing: 1.6px;
+  text-transform: uppercase;
+  color: var(--mute);
+  font-size: 11px;
+}
+
+.lg .toc ol {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  counter-reset: toc;
+}
+
+.lg .toc li {
+  counter-increment: toc;
+  border-top: 1px solid var(--line);
+  padding: 9px 0;
+}
+
+.lg .toc li:last-child {
+  border-bottom: 1px solid var(--line);
+}
+
+.lg .toc a {
+  color: var(--ink);
+  text-decoration: none;
+  display: flex;
+  gap: 10px;
+}
+
+.lg .toc a::before {
+  content: counter(toc, decimal-leading-zero);
+  color: var(--coral);
+  flex: 0 0 auto;
+}
+
+.lg .toc a:hover {
+  color: var(--coral);
+}
+
+.lg .prose {
+  max-width: 72ch;
+}
+
+.lg section {
+  padding: 0 0 44px;
+}
+
+.lg section + section {
+  border-top: 1px dashed var(--line);
+  padding-top: 40px;
+}
+
+.lg h2 {
+  font-family: var(--font-fraunces), serif;
+  font-weight: 900;
+  font-size: clamp(24px, 3vw, 32px);
+  line-height: 1.12;
+  letter-spacing: -0.02em;
+  margin: 0 0 6px;
+  scroll-margin-top: 24px;
+}
+
+.lg h2 .num {
+  font-family: var(--font-dm-mono), monospace;
+  font-weight: 400;
+  font-size: 13px;
+  letter-spacing: 1.5px;
+  color: var(--coral);
+  display: block;
+  margin-bottom: 10px;
+}
+
+.lg h3 {
+  font-family: var(--font-archivo), sans-serif;
+  font-weight: 600;
+  font-size: 18px;
+  margin: 28px 0 8px;
+}
+
+.lg p {
+  margin: 0 0 16px;
+}
+
+.lg .prose ul,
+.lg .prose ol {
+  margin: 0 0 18px;
+  padding-left: 0;
+  list-style: none;
+}
+
+.lg .prose li {
+  position: relative;
+  padding-left: 22px;
+  margin-bottom: 9px;
+}
+
+.lg .prose ul > li::before {
+  content: '';
+  position: absolute;
+  left: 2px;
+  top: 0.62em;
+  width: 9px;
+  height: 1px;
+  background: var(--coral);
+}
+
+.lg .prose ol {
+  counter-reset: li;
+}
+
+.lg .prose ol > li {
+  counter-increment: li;
+}
+
+.lg .prose ol > li::before {
+  content: counter(li) '.';
+  position: absolute;
+  left: 0;
+  top: 0;
+  font-family: var(--font-dm-mono), monospace;
+  font-size: 13px;
+  color: var(--coral);
+}
+
+.lg strong {
+  font-weight: 600;
+}
+
+.lg a {
+  color: var(--ink);
+  text-decoration: underline;
+  text-decoration-color: var(--coral);
+  text-underline-offset: 3px;
+}
+
+.lg a:hover {
+  color: var(--coral);
+}
+
+/* ---------- small components ---------- */
+
+/* facts table: plan rows, sub-processors, deadlines */
+.lg table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 4px 0 20px;
+  font-size: 15px;
+}
+
+.lg thead th {
+  text-align: left;
+  font-family: var(--font-dm-mono), monospace;
+  font-weight: 500;
+  font-size: 11px;
+  letter-spacing: 1.4px;
+  text-transform: uppercase;
+  color: var(--mute);
+  border-bottom: 2px solid var(--ink);
+  padding: 0 14px 8px 0;
+  vertical-align: bottom;
+}
+
+.lg tbody td {
+  border-bottom: 1px solid var(--line);
+  padding: 11px 14px 11px 0;
+  vertical-align: top;
+  line-height: 1.45;
+}
+
+.lg tbody td:first-child {
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.lg td .where {
+  display: block;
+  font-family: var(--font-dm-mono), monospace;
+  font-size: 12px;
+  color: var(--mute);
+  white-space: normal;
+}
+
+/* the one thing on the page that must not be skimmed past */
+.lg .flag {
+  background: var(--green);
+  color: var(--paper);
+  padding: 22px 24px;
+  margin: 6px 0 22px;
+  box-shadow: 0 18px 40px rgba(0, 0, 0, 0.18);
+}
+
+.lg .flag p {
+  margin: 0 0 12px;
+}
+
+.lg .flag p:last-child {
+  margin-bottom: 0;
+}
+
+.lg .flag .label {
+  font-family: var(--font-dm-mono), monospace;
+  font-size: 11px;
+  letter-spacing: 2px;
+  text-transform: uppercase;
+  color: var(--mango);
+  margin-bottom: 10px;
+}
+
+.lg .flag a {
+  color: var(--mango);
+  text-decoration-color: var(--mango);
+}
+
+/* legal precision, kept out of the readable flow */
+.lg .annex {
+  background: var(--sheet-paper);
+  border: 1px solid var(--line);
+  padding: 20px 22px;
+  margin: 6px 0 20px;
+  font-size: 14.5px;
+  line-height: 1.55;
+}
+
+.lg .annex .label {
+  font-family: var(--font-dm-mono), monospace;
+  font-size: 11px;
+  letter-spacing: 2px;
+  text-transform: uppercase;
+  color: var(--mute);
+  margin: 0 0 10px;
+}
+
+.lg .annex p:last-child {
+  margin-bottom: 0;
+}
+
+.lg .annex code,
+.lg code {
+  font-family: var(--font-dm-mono), monospace;
+  font-size: 0.88em;
+  background: rgba(24, 48, 42, 0.07);
+  padding: 1px 5px;
+}
+
+/* a value we do not have yet — visible, never invented */
+.lg .todo {
+  font-family: var(--font-dm-mono), monospace;
+  font-size: 0.86em;
+  background: var(--mango);
+  color: var(--ink);
+  padding: 2px 7px;
+  white-space: nowrap;
+}
+
+/* ---------- footer ---------- */
+
+.lg footer {
+  background: var(--footer);
+  color: rgba(244, 237, 220, 0.74);
+  padding: 44px 0;
+  font-size: 15px;
+}
+
+.lg footer .sx {
+  display: flex;
+  gap: 40px 56px;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: flex-start;
+}
+
+.lg footer h4 {
+  font-family: var(--font-dm-mono), monospace;
+  font-size: 11px;
+  letter-spacing: 2px;
+  text-transform: uppercase;
+  color: var(--mango);
+  margin: 0 0 12px;
+  font-weight: 500;
+}
+
+.lg footer a {
+  display: block;
+  color: rgba(244, 237, 220, 0.74);
+  text-decoration: none;
+  margin-bottom: 8px;
+}
+
+.lg footer a:hover {
+  color: var(--paper);
+}
+
+.lg footer .fine {
+  font-family: var(--font-dm-mono), monospace;
+  font-size: 12px;
+  line-height: 1.7;
+  max-width: 34ch;
+}
+
+/* ---------- mobile ---------- */
+
+@media (max-width: 900px) {
+  .lg .wrap {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
+  }
+
+  .lg .toc {
+    position: static;
+    margin-bottom: 36px;
+  }
+}
+
+@media (max-width: 760px) {
+  .lg {
+    font-size: 16px;
+  }
+
+  .lg .head {
+    padding: 36px 0 28px;
+  }
+
+  .lg .lede {
+    font-size: 17px;
+  }
+}

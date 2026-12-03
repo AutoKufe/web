@@ -10,6 +10,10 @@ import { staleTime, gcTime } from '../config'
  */
 export interface Entity {
   id: string
+  /** Short opaque code used in URLs (/clientes/r6tdbd). Never the NIT. */
+  code?: string
+  /** Pseudo-entities come from imported bundles and have no client code. */
+  is_pseudo?: boolean
   display_name: string
   identifier_suffix: string
   type_code: string  // "natural" | "juridica"
