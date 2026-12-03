@@ -38,7 +38,7 @@ const DEFAULT_ROW_HEIGHT_PT = 15;
 /** Height of the column-letter header row, where frozen rows start sticking. */
 const LETTER_ROW_PX = 23;
 
-interface Cell {
+export interface Cell {
   text: string;
   formula?: string;
   numeric: boolean;
@@ -48,9 +48,11 @@ interface Cell {
   rowSpan?: number;
   /** Covered by a merged range whose top-left cell renders it. */
   covered?: boolean;
+  /** URL of the cell's hyperlink, when the file carries one a browser can open. */
+  href?: string;
 }
 
-interface Sheet {
+export interface Sheet {
   name: string;
   rows: Cell[][];
   cols: number;
@@ -358,6 +360,29 @@ function formatValue(value: unknown, fmt: string | undefined): { text: string; c
 }
 
 // ---------------------------------------------------------------------------
+// Hyperlinks
+// ---------------------------------------------------------------------------
+
+/**
+ * The URL a cell's hyperlink should open from the preview, or undefined when
+ * the cell carries no hyperlink or carries one the browser must not follow.
+ *
+ * Core points the document column at the PDF of each document
+ * (`{app_url}/pdf/{file_id}`), so those cells become links. Only absolute
+ * http(s) URLs and root-relative app paths qualify: a `file://` target or a
+ * relative path (reports whose PDFs lived on the machine that made them)
+ * resolves to nothing from a browser, and an in-workbook target (`#'Hoja'!A1`)
+ * is not a page, so both stay plain text.
+ */
+export function linkHref(raw: unknown): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  const url = raw.trim();
+  if (/^https?:\/\/[^/]/i.test(url)) return url;
+  if (/^\/[^/]/.test(url)) return url;
+  return undefined;
+}
+
+// ---------------------------------------------------------------------------
 // Cell styles
 // ---------------------------------------------------------------------------
 
@@ -480,7 +505,7 @@ function colWidthPx(width: number | undefined): number {
   return Math.round((width ?? DEFAULT_COL_WIDTH) * 7 + 5);
 }
 
-async function parseWorkbookStyled(buffer: ArrayBuffer): Promise<Sheet[]> {
+export async function parseWorkbookStyled(buffer: ArrayBuffer): Promise<Sheet[]> {
   const imported = (await import("exceljs")) as ExcelJSModule & { default?: ExcelJSModule };
   const ExcelJS = (imported.default ?? imported) as ExcelJSModule;
   patchExcelJs(ExcelJS);
@@ -577,6 +602,7 @@ async function parseWorkbookStyled(buffer: ArrayBuffer): Promise<Sheet[]> {
             text,
             formula,
             numeric,
+            href: linkHref(cell.hyperlink),
             style: cellStyle(cell, numeric, color, rightEdge, bottomEdge),
             rowSpan: span && span.rowSpan > 1 ? span.rowSpan : undefined,
             colSpan: span && span.colSpan > 1 ? span.colSpan : undefined,
@@ -639,7 +665,7 @@ function parseWorkbookPlain(buffer: ArrayBuffer): Sheet[] {
       const row: Cell[] = [];
       for (let c = range.s.c; c <= lastCol; c++) {
         const cell = ws[XLSX.utils.encode_cell({ r, c })] as
-          | { v?: unknown; w?: string; f?: string; t?: string }
+          | { v?: unknown; w?: string; f?: string; t?: string; l?: { Target?: string } }
           | undefined;
         if (!cell) {
           row.push({ text: "", numeric: false });
@@ -660,6 +686,7 @@ function parseWorkbookPlain(buffer: ArrayBuffer): Sheet[] {
           text,
           formula: cell.f ? `=${cell.f}` : undefined,
           numeric: cell.t === "n",
+          href: linkHref(cell.l?.Target),
         });
       }
       rows.push(row);
@@ -713,6 +740,41 @@ function saveBlob(blob: Blob, filename: string) {
   a.click();
   a.remove();
   URL.revokeObjectURL(url);
+}
+
+// ---------------------------------------------------------------------------
+// Cell contents
+// ---------------------------------------------------------------------------
+
+/**
+ * The visible content of one cell.
+ *
+ * Core writes live formulas without a cached value, so a formula cell shows
+ * its formula until Excel computes it. `unclipped` is set when the sheet gave
+ * real column widths: the column is then as wide as the file says, so the
+ * text is not ellipsised into it.
+ *
+ * A cell whose hyperlink the browser can follow renders as an anchor, in the
+ * colour and underline the file gives the cell, and opens in a new tab so the
+ * preview stays where it is.
+ */
+export function CellContent({ cell, unclipped }: { cell: Cell; unclipped: boolean }) {
+  const style: CSSProperties | undefined = unclipped
+    ? { maxWidth: "none", textOverflow: "clip", whiteSpace: cell.style?.whiteSpace }
+    : undefined;
+  const shown = cell.text || cell.formula || "";
+  if (cell.href) {
+    return (
+      <a className="cv" style={style} href={cell.href} target="_blank" rel="noopener noreferrer">
+        {shown}
+      </a>
+    );
+  }
+  return (
+    <span className="cv" style={style}>
+      {shown}
+    </span>
+  );
 }
 
 interface Props {
@@ -918,22 +980,7 @@ export function SpreadsheetWindow({
                         onClick={() => setSelected({ r, c })}
                         title={cell.formula || cell.text}
                       >
-                        {/* Core writes live formulas without a cached value, so a
-                            formula cell shows its formula until Excel computes it. */}
-                        <span
-                          className="cv"
-                          style={
-                            widths
-                              ? {
-                                  maxWidth: "none",
-                                  textOverflow: "clip",
-                                  whiteSpace: cell.style?.whiteSpace,
-                                }
-                              : undefined
-                          }
-                        >
-                          {cell.text || cell.formula || ""}
-                        </span>
+                        <CellContent cell={cell} unclipped={!!widths} />
                       </td>
                     ),
                   )}
