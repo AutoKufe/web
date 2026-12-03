@@ -38,7 +38,7 @@ const DEFAULT_ROW_HEIGHT_PT = 15;
 /** Height of the column-letter header row, where frozen rows start sticking. */
 const LETTER_ROW_PX = 23;
 
-interface Cell {
+export interface Cell {
   text: string;
   formula?: string;
   numeric: boolean;
@@ -50,7 +50,7 @@ interface Cell {
   covered?: boolean;
 }
 
-interface Sheet {
+export interface Sheet {
   name: string;
   rows: Cell[][];
   cols: number;
@@ -480,7 +480,7 @@ function colWidthPx(width: number | undefined): number {
   return Math.round((width ?? DEFAULT_COL_WIDTH) * 7 + 5);
 }
 
-async function parseWorkbookStyled(buffer: ArrayBuffer): Promise<Sheet[]> {
+export async function parseWorkbookStyled(buffer: ArrayBuffer): Promise<Sheet[]> {
   const imported = (await import("exceljs")) as ExcelJSModule & { default?: ExcelJSModule };
   const ExcelJS = (imported.default ?? imported) as ExcelJSModule;
   patchExcelJs(ExcelJS);
@@ -715,6 +715,29 @@ function saveBlob(blob: Blob, filename: string) {
   URL.revokeObjectURL(url);
 }
 
+// ---------------------------------------------------------------------------
+// Cell contents
+// ---------------------------------------------------------------------------
+
+/**
+ * The visible content of one cell.
+ *
+ * Core writes live formulas without a cached value, so a formula cell shows
+ * its formula until Excel computes it. `unclipped` is set when the sheet gave
+ * real column widths: the column is then as wide as the file says, so the
+ * text is not ellipsised into it.
+ */
+export function CellContent({ cell, unclipped }: { cell: Cell; unclipped: boolean }) {
+  const style: CSSProperties | undefined = unclipped
+    ? { maxWidth: "none", textOverflow: "clip", whiteSpace: cell.style?.whiteSpace }
+    : undefined;
+  return (
+    <span className="cv" style={style}>
+      {cell.text || cell.formula || ""}
+    </span>
+  );
+}
+
 interface Props {
   jobId: string;
   /** Shown in the title bar until the real file name arrives. */
@@ -918,22 +941,7 @@ export function SpreadsheetWindow({
                         onClick={() => setSelected({ r, c })}
                         title={cell.formula || cell.text}
                       >
-                        {/* Core writes live formulas without a cached value, so a
-                            formula cell shows its formula until Excel computes it. */}
-                        <span
-                          className="cv"
-                          style={
-                            widths
-                              ? {
-                                  maxWidth: "none",
-                                  textOverflow: "clip",
-                                  whiteSpace: cell.style?.whiteSpace,
-                                }
-                              : undefined
-                          }
-                        >
-                          {cell.text || cell.formula || ""}
-                        </span>
+                        <CellContent cell={cell} unclipped={!!widths} />
                       </td>
                     ),
                   )}
