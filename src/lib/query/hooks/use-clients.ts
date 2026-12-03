@@ -7,9 +7,10 @@
  * bundles) have no code and never appear in the clients list.
  */
 
-import { useMemo } from "react";
+import { useEffect, useMemo } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { apiClient } from "@/lib/api/client";
+import { prioritizeCoverage, releaseCoveragePriority, withCoverageSlot } from "@/lib/query/coverage-queue";
 import { queryKeys } from "../keys";
 import { gcTime, staleTime, refetchInterval, ACTIVE_JOB_STATUSES } from "../config";
 import { useEntities, type Entity } from "./use-entities";
@@ -47,29 +48,17 @@ export const coverageKeys = {
   detail: (ref: string) => ["coverage", ref] as const,
 };
 
-/**
- * The clients list asks for one coverage per client. The backend allows 60
- * requests a minute per IP, so these are run a few at a time instead of all
- * at once; with a 5-minute staleTime, moving between screens reuses them.
- */
-const COVERAGE_CONCURRENCY = 6;
-let coverageRunning = 0;
-const coverageWaiting: Array<() => void> = [];
-
-async function withCoverageSlot<T>(run: () => Promise<T>): Promise<T> {
-  if (coverageRunning >= COVERAGE_CONCURRENCY) {
-    await new Promise<void>((resolve) => coverageWaiting.push(resolve));
-  }
-  coverageRunning += 1;
-  try {
-    return await run();
-  } finally {
-    coverageRunning -= 1;
-    coverageWaiting.shift()?.();
-  }
-}
-
-export function useCoverage(ref: string | undefined, enabled = true) {
+export function useCoverage(
+  ref: string | undefined,
+  enabled = true,
+  options: { priority?: boolean } = {},
+) {
+  const { priority = false } = options;
+  useEffect(() => {
+    if (!priority || !ref) return;
+    prioritizeCoverage(ref);
+    return () => releaseCoveragePriority(ref);
+  }, [priority, ref]);
   return useQuery<Coverage>({
     queryKey: coverageKeys.detail(ref!),
     enabled: enabled && !!ref,
@@ -77,7 +66,7 @@ export function useCoverage(ref: string | undefined, enabled = true) {
     gcTime: gcTime.entities,
     retry: 1,
     queryFn: async () => {
-      const response = await withCoverageSlot(() =>
+      const response = await withCoverageSlot(ref!, () =>
         apiClient.getEntityCoverage(ref!),
       );
       if (response.error) {

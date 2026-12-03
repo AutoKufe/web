@@ -46,7 +46,7 @@ function GenerarInner() {
   }, [clients, code])
 
   const client = clients.find((c) => !!c.code && c.code === code) || null
-  const { data: coverage } = useCoverage(code || undefined, !!code)
+  const { data: coverage } = useCoverage(code || undefined, !!code, { priority: true })
   const { data: job } = useJob(jobId || undefined)
 
   const months = coverage?.months || []

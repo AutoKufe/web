@@ -289,7 +289,7 @@ export default function ClientePage() {
   const code = params.code as string
   const { client, isLoading: loadingClient } = useClientByCode(code)
   const { clients } = useClients()
-  const { data: coverage, isLoading: loadingCoverage } = useCoverage(code)
+  const { data: coverage, isLoading: loadingCoverage } = useCoverage(code, true, { priority: true })
   const { data: jobsData } = useAllJobs()
   const rename = useRenameClient()
 
