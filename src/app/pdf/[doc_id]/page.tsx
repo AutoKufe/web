@@ -2,7 +2,7 @@
 
 import { useEffect, useState, use } from 'react'
 import { useAuth } from '@/lib/auth/context'
-import { apiClient } from '@/lib/api/client'
+import { API_BASE, apiClient } from '@/lib/api/client'
 import { Loader2, AlertCircle } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
@@ -36,7 +36,7 @@ export default function PDFViewerPage({ params }: { params: Promise<{ doc_id: st
           return
         }
 
-        const response = await fetch(`https://api.autokufe.com/pdf/${doc_id}`, {
+        const response = await fetch(`${API_BASE}/pdf/${doc_id}`, {
           method: 'GET',
           headers: {
             'Authorization': `Bearer ${token}`,

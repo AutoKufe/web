@@ -2,7 +2,8 @@
  * API Client for AutoKufe Backend
  */
 
-const API_BASE = process.env.NEXT_PUBLIC_API_URL || "https://api.autokufe.com";
+/** Backend this build talks to; the single place the host is named. */
+export const API_BASE = process.env.NEXT_PUBLIC_API_URL || "https://api.autokufe.com";
 
 interface ApiResponse<T = unknown> {
   success?: boolean;
