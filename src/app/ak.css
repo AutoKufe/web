@@ -1170,6 +1170,17 @@
   color: #767676;
   font-style: italic;
 }
+/* A cell the file points at a document (the CUFE column, linked to its PDF).
+   The colour comes from the cell's own font, so the link looks in the preview
+   exactly as it looks in Excel. */
+.ak-win td a.cv {
+  color: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}
+.ak-win td a.cv:hover {
+  text-decoration-thickness: 2px;
+}
 
 @media (max-width: 860px) {
   /* On a phone the bar wraps: brand and account on top, the nav scrolling

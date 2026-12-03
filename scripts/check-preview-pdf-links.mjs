@@ -89,6 +89,27 @@ else {
 }
 if (!html.includes(cell.text)) failures.push("the cell text is gone from the rendered output");
 
+// A3 ("Factura electronica") carries no hyperlink: it must stay plain text.
+const plainHtml = renderToStaticMarkup(
+  jsx(mod.CellContent, { cell: ingresos.rows[2][0], unclipped: true }),
+);
+if (/<a/.test(plainHtml)) failures.push(`Ingresos!A3 carries no hyperlink but rendered ${plainHtml}`);
+
+// Targets a browser cannot follow stay plain text.
+for (const raw of [
+  "file:///C:/pdfs/doc.pdf",
+  "..\pdfs\doc.pdf",
+  "pdfs/doc.pdf",
+  "#'Ingresos'!A1",
+  "",
+  undefined,
+]) {
+  if (mod.linkHref(raw) !== undefined) failures.push(`linkHref(${JSON.stringify(raw)}) should not be a link`);
+}
+for (const raw of ["https://app.autokufe.com/pdf/abc", "/pdf/abc"]) {
+  if (mod.linkHref(raw) !== raw) failures.push(`linkHref(${JSON.stringify(raw)}) should be a link`);
+}
+
 console.log(`Ingresos!B3 text : ${cell.text.slice(0, 24)}...`);
 console.log(`.xlsx hyperlink  : ${expected}`);
 console.log(`preview rendered : ${html}`);
