@@ -562,8 +562,9 @@ export default function LandingPage() {
           </div>
           <div>
             <h4>Legal</h4>
-            <a href="#">Términos y condiciones</a>
-            <a href="#">Tratamiento de datos (habeas data)</a>
+            <Link href="/terminos">Términos y condiciones</Link>
+            <Link href="/tratamiento-datos">Tratamiento de datos (habeas data)</Link>
+            <Link href="/privacidad">Privacidad</Link>
             <a href="#">Contacto</a>
           </div>
           <div className="legal">
