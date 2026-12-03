@@ -1,5 +1,7 @@
 import type { Metadata } from 'next'
 import Link from 'next/link'
+import { notFound } from 'next/navigation'
+import { LEGAL_PAGES_VISIBLE } from '@/lib/legal'
 import {
   Annex,
   Flag,
@@ -33,6 +35,7 @@ const TOC: TocItem[] = [
 ]
 
 export default function TerminosPage() {
+  if (!LEGAL_PAGES_VISIBLE) notFound()
   return (
     <LegalShell
       current="terminos"

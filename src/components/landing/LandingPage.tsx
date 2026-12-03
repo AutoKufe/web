@@ -11,6 +11,7 @@
 
 import { useEffect, useMemo, useState } from 'react'
 import Link from 'next/link'
+import { LEGAL_PAGES_VISIBLE } from '@/lib/legal'
 import { ChipPanelButton, Ledger, Overlay } from '@/components/ak'
 import {
   EXOGENA_FORMS,
@@ -560,13 +561,14 @@ export default function LandingPage() {
             <a href="#precios">Precios</a>
             <a href="#faq">Preguntas</a>
           </div>
-          <div>
-            <h4>Legal</h4>
-            <Link href="/terminos">Términos y condiciones</Link>
-            <Link href="/tratamiento-datos">Tratamiento de datos (habeas data)</Link>
-            <Link href="/privacidad">Privacidad</Link>
-            <a href="#">Contacto</a>
-          </div>
+          {LEGAL_PAGES_VISIBLE && (
+            <div>
+              <h4>Legal</h4>
+              <Link href="/terminos">Términos y condiciones</Link>
+              <Link href="/tratamiento-datos">Tratamiento de datos (habeas data)</Link>
+              <Link href="/privacidad">Privacidad</Link>
+            </div>
+          )}
           <div className="legal">
             <span>© 2026 AutoKufe</span>
             <span>AutoKufe no es una entidad de la DIAN.</span>
