@@ -9,7 +9,7 @@
  * tags here or anywhere else in the app.
  */
 
-import { useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import Link from 'next/link'
 import { ChipPanelButton, Ledger, Overlay } from '@/components/ak'
 import {
@@ -34,6 +34,34 @@ function SampleWindow({ big, onToggle }: { big: boolean; onToggle: () => void })
   const sheet: SampleSheet = SAMPLE_SHEETS[sheetName]
 
   const pick = (ref: string, formula: string) => setSel({ ref, formula })
+
+  // Open each sheet on a cell that carries a real formula, so the formula bar
+  // shows what the file actually holds instead of an empty A1.
+  const firstFormula = useMemo(() => {
+    if (sheet.tot && sheet.sumcols) {
+      const col = Object.keys(sheet.sumcols).map(Number).sort((a, b) => a - b)[0]
+      if (col !== undefined) {
+        return {
+          ref: `${letter(col)}${sheet.body.length + 2}`,
+          formula: `=SUBTOTAL(109;${sheetName}[${sheet.sumcols[col]}])`,
+        }
+      }
+    }
+    if (sheet.formulas) {
+      const row = sheet.body.findIndex((r) => sheet.formulas?.[String(r[0])])
+      if (row >= 0) {
+        return {
+          ref: `B${row + 2}`,
+          formula: sheet.formulas[String(sheet.body[row][0])],
+        }
+      }
+    }
+    return null
+  }, [sheet, sheetName])
+
+  useEffect(() => {
+    setSel(firstFormula)
+  }, [firstFormula])
 
   return (
     <div className="win">
