@@ -7,10 +7,12 @@ import { toast } from 'sonner'
 import { CoverageLegend, TestDataChip } from '@/components/ak'
 import { SpreadsheetWindow } from '@/components/ak/spreadsheet-window'
 import {
+  isRunning,
   useAllJobs,
   useClientByCode,
   useClients,
   useCoverage,
+  useJob,
   useRenameClient,
   useUpdateEntityTaxConfig,
 } from '@/lib/query'
@@ -27,7 +29,12 @@ import {
   statusTitle,
   type CoverageMonth,
 } from '@/lib/ak/coverage'
-import { RUNNING_STATUSES, describeJob } from '@/lib/ak/progress'
+import {
+  RUNNING_STATUSES,
+  describeJob,
+  runningJobPercent,
+  type ClientProgress,
+} from '@/lib/ak/progress'
 
 /** Months inside the date range of a running job are shown as "bajando ahora". */
 function withRunning(
@@ -174,6 +181,32 @@ function MonthDetail({
   )
 }
 
+/**
+ * One running job of this client: the title the downloads list shows, and the
+ * percent its own page shows (read from the polled job detail). Without a
+ * number yet, the phase word stands in for the percent.
+ */
+function RunningJobLine({ progress }: { progress: ClientProgress }) {
+  const { data: detail } = useJob(progress.job.id)
+  const pct = detail ? runningJobPercent(detail) : null
+  return (
+    <div className="b">
+      <div className="t">
+        <b>
+          <Link href={`/trabajos/${progress.job.id}`} style={{ textDecoration: 'none' }}>
+            {progress.name}
+          </Link>
+        </b>
+        <span className="ak-run">{pct === null ? progress.phase : `${pct} %`}</span>
+      </div>
+      <div className="ak-track">
+        <i style={{ width: `${pct ?? 0}%` }} />
+      </div>
+      <div className="s">{progress.job.job_name}.xlsx</div>
+    </div>
+  )
+}
+
 function TaxConfig({ entityId }: { entityId: string }) {
   const { clients } = useClients()
   const client = clients.find((c) => c.id === entityId)
@@ -302,6 +335,9 @@ export default function ClientePage() {
     () => (jobsData?.jobs || []).filter((j) => j.entity_id === client?.id),
     [jobsData, client],
   )
+  const runningJobs = clientJobs
+    .filter((j) => isRunning(j.status))
+    .map((j) => describeJob(j, clients))
   const runningRanges = clientJobs
     .filter((j) => RUNNING_STATUSES.includes(j.status))
     .map((j) => ({ start: j.start_date, end: j.end_date }))
@@ -439,6 +475,17 @@ export default function ClientePage() {
           </Link>
         </div>
       </div>
+
+      {runningJobs.length > 0 ? (
+        <div style={{ marginTop: 28 }}>
+          <h2 className="ak-h2">En curso ahora</h2>
+          <div className="ak-bars" style={{ marginTop: 6 }}>
+            {runningJobs.map((p) => (
+              <RunningJobLine key={p.job.id} progress={p} />
+            ))}
+          </div>
+        </div>
+      ) : null}
 
       <div className="ak-sheet ak-cal">
         <div className="ak-row">

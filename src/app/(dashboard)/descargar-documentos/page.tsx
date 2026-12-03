@@ -128,11 +128,11 @@ function DescargarInner() {
 
   const start = async () => {
     setBusy(true)
-    let created = 0
+    const createdIds: string[] = []
     for (const g of groups) {
       try {
         const ref = g.entityCode || g.entityId
-        await createJob.mutateAsync({
+        const result = await createJob.mutateAsync({
           dianToken: '',
           jobData: {
             entity_id: ref,
@@ -149,7 +149,7 @@ function DescargarInner() {
             ...(g.fileIds.length > 1 ? { listing_excel_file_ids: g.fileIds } : {}),
           },
         })
-        created += 1
+        createdIds.push(result.job_id)
       } catch (err) {
         toast.error(
           `${g.entityName}: ${err instanceof Error ? err.message : 'no se pudo iniciar'}`,
@@ -157,11 +157,15 @@ function DescargarInner() {
       }
     }
     setBusy(false)
+    const created = createdIds.length
     if (created > 0) {
       toast.success(
         created === 1 ? 'Descarga iniciada' : `${created} descargas iniciadas`,
       )
-      router.push('/descargas')
+      // One job: its own progress page. Several: the list that shows them all.
+      router.push(
+        created === 1 && createdIds[0] ? `/trabajos/${createdIds[0]}` : '/descargas',
+      )
     }
   }
 

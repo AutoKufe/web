@@ -110,3 +110,24 @@ export function todaysProgress(
 export function formatCount(n: number): string {
   return n.toLocaleString("es-CO");
 }
+
+/**
+ * Percent a running job shows on its own page (/trabajos/[id]): documents
+ * downloaded over the listing count while downloading, otherwise the stage
+ * percentage the worker reports. null when no number is known yet.
+ */
+export function runningJobPercent(job: {
+  listing_doc_count?: number;
+  docs_downloaded?: number;
+  progress_percentage?: number;
+}): number | null {
+  const total = job.listing_doc_count ?? 0;
+  const downloaded = job.docs_downloaded ?? 0;
+  if (total > 0) {
+    return downloaded > 0
+      ? Math.min(Math.round((downloaded / total) * 100), 100)
+      : null;
+  }
+  const pct = job.progress_percentage || 0;
+  return pct > 0 ? pct : null;
+}

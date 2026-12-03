@@ -39,6 +39,9 @@ import {
   useMarkJobAsFailed,
   useProvideToken,
 } from "@/lib/query";
+import { SpreadsheetWindow } from "@/components/ak/spreadsheet-window";
+import { JOBS_LABEL } from "@/lib/ak/labels";
+import { runningJobPercent } from "@/lib/ak/progress";
 
 // Helper: Format document categories with proper "y" conjunction
 // Input: ['ingresos', 'egresos', 'nominas'] or "ingresosegresosnominas"
@@ -424,6 +427,18 @@ export default function JobDetailPage({
         </div>
       </div>
 
+      {/* Close-safe notice: the job runs on the server, not in this tab */}
+      {isActiveJob && (
+        <div className="ak-how" style={{ marginTop: 0, maxWidth: "none" }}>
+          Puedes cerrar esta página: el trabajo sigue corriendo en el servidor
+          y lo encuentras de nuevo en{" "}
+          <Link href="/descargas" className="ak-link">
+            {JOBS_LABEL}
+          </Link>
+          .
+        </div>
+      )}
+
       {/* Progress Card (only for active jobs) */}
       {(job.status === "processing" ||
         job.status === "pending" ||
@@ -490,10 +505,7 @@ export default function JobDetailPage({
                 (() => {
                   const total = job.listing_doc_count ?? 0;
                   const downloaded = job.docs_downloaded ?? 0;
-                  const pct = Math.min(
-                    Math.round((downloaded / total) * 100),
-                    100,
-                  );
+                  const pct = runningJobPercent(job) ?? 0;
 
                   let etaText: string | null = null;
                   if (
@@ -565,7 +577,7 @@ export default function JobDetailPage({
                     upload: "Subiendo archivos...",
                   };
                   const label = stageLabels[job.stage] || job.stage;
-                  const pct = job.progress_percentage || 0;
+                  const pct = runningJobPercent(job) ?? 0;
                   return (
                     <div>
                       <div className="flex justify-between mb-2">
@@ -615,6 +627,29 @@ export default function JobDetailPage({
             </div>
           </CardContent>
         </Card>
+      )}
+
+      {/* In-page Excel preview, same as the one Generar Excel showed inline */}
+      {job.status === "completed" && (
+        <div>
+          <div className="ak-row">
+            <h2 className="ak-h2">Tu Excel</h2>
+            <span className="ak-sp" />
+            <span
+              className="ak-mono"
+              style={{ fontSize: 12, color: "var(--mute)" }}
+            >
+              ábrelo aquí mismo, sin descargarlo
+            </span>
+          </div>
+          <div style={{ marginTop: 12 }}>
+            <SpreadsheetWindow
+              jobId={job.id}
+              fileName={`${job.job_name}.xlsx`}
+              height={460}
+            />
+          </div>
+        </div>
       )}
 
       {/* Waiting Token Card */}
