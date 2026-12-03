@@ -54,7 +54,14 @@ function colLetter(index: number): string {
 }
 
 function parseWorkbook(buffer: ArrayBuffer): Sheet[] {
-  const wb = XLSX.read(buffer, { type: "array", cellFormula: true, cellNF: true });
+  // sheetStubs keeps the cells Core writes as a live formula with no cached
+  // value: without it SheetJS drops them and the column looks empty.
+  const wb = XLSX.read(buffer, {
+    type: "array",
+    cellFormula: true,
+    cellNF: true,
+    sheetStubs: true,
+  });
 
   return wb.SheetNames.map((name) => {
     const ws = wb.Sheets[name];
@@ -79,12 +86,17 @@ function parseWorkbook(buffer: ArrayBuffer): Sheet[] {
           row.push({ text: "", numeric: false });
           continue;
         }
+        // A stub cell (t === "z") only exists because it carries a formula:
+        // its v/w are placeholders, so the formula is what there is to show.
+        const stub = cell.t === "z";
         const text =
-          cell.w !== undefined
-            ? cell.w
-            : cell.v === undefined || cell.v === null
-              ? ""
-              : String(cell.v);
+          stub
+            ? ""
+            : cell.w !== undefined
+              ? cell.w
+              : cell.v === undefined || cell.v === null
+                ? ""
+                : String(cell.v);
         row.push({
           text,
           formula: cell.f ? `=${cell.f}` : undefined,
