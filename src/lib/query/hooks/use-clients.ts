@@ -52,7 +52,7 @@ export const coverageKeys = {
  * requests a minute per IP, so these are run a few at a time instead of all
  * at once; with a 5-minute staleTime, moving between screens reuses them.
  */
-const COVERAGE_CONCURRENCY = 4;
+const COVERAGE_CONCURRENCY = 6;
 let coverageRunning = 0;
 const coverageWaiting: Array<() => void> = [];
 

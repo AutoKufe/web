@@ -17,7 +17,21 @@ export default function DescargasPage() {
 
   const jobs = data?.jobs || []
   const today = todaysProgress(jobs, clients)
-  const recent = jobs.slice(0, 20).map((j) => describeJob(j, clients))
+
+  // One line per client (the prototype's shape): the client's newest job,
+  // with the ones still running on top.
+  const byClient = new Map<string, (typeof jobs)[number]>()
+  for (const job of jobs) {
+    const key = job.entity_id || job.id
+    const current = byClient.get(key)
+    if (!current || current.created_at < job.created_at) byClient.set(key, job)
+  }
+  const recent = [...byClient.values()]
+    .map((j) => describeJob(j, clients))
+    .sort((a, b) => {
+      if (a.finished !== b.finished) return a.finished ? 1 : -1
+      return a.job.created_at < b.job.created_at ? 1 : -1
+    })
 
   const lines: PostItLine[] = today.map((p) => ({
     key: p.job.id,
@@ -72,7 +86,7 @@ export default function DescargasPage() {
                   />
                 </div>
                 <div className="s">
-                  {p.phase} · {formatCount(p.done)}
+                  {p.job.job_name}.xlsx · {p.phase} · {formatCount(p.done)}
                   {p.total ? ` de ${formatCount(p.total)}` : ''} documentos ·{' '}
                   {formatDate(p.job.completed_at || p.job.created_at)}
                   {p.finished ? (

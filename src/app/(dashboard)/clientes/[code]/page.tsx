@@ -459,7 +459,7 @@ export default function ClientePage() {
           </p>
         ) : (
           <>
-            <div className="ak-yr">
+            <div className="ak-yr ak-yr-head">
               <span />
               {MONTHS_SHORT.map((m) => (
                 <span className="hd" key={m}>

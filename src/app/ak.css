@@ -1158,3 +1158,31 @@
   color: #767676;
   font-style: italic;
 }
+
+@media (max-width: 860px) {
+  /* The month buttons carry their own name, so the header row is noise
+     once the grid wraps into two rows of six. */
+  .ak-yr-head {
+    display: none;
+  }
+  .ak-bar .in {
+    gap: 10px;
+    padding: 10px 16px;
+  }
+  .ak-nav {
+    flex: 1;
+    min-width: 0;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .ak-nav::-webkit-scrollbar {
+    display: none;
+  }
+  .ak-nav a {
+    padding: 7px 8px;
+    font-size: 13px;
+  }
+  .ak-brand {
+    font-size: 18px;
+  }
+}
