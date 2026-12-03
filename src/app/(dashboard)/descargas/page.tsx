@@ -26,10 +26,14 @@ export default function DescargasPage() {
     const current = byClient.get(key)
     if (!current || current.created_at < job.created_at) byClient.set(key, job)
   }
+  // Running first, then the ones that finished, and only then the ones that
+  // did not: a failed job is a line that says what to do, not a red wall.
+  const rank = (p: ReturnType<typeof describeJob>) =>
+    p.failed ? 2 : p.finished ? 1 : 0
   const recent = [...byClient.values()]
     .map((j) => describeJob(j, clients))
     .sort((a, b) => {
-      if (a.finished !== b.finished) return a.finished ? 1 : -1
+      if (rank(a) !== rank(b)) return rank(a) - rank(b)
       return a.job.created_at < b.job.created_at ? 1 : -1
     })
 
@@ -101,6 +105,17 @@ export default function DescargasPage() {
                       >
                         Abrir Excel
                       </button>
+                    </>
+                  ) : null}
+                  {p.failed ? (
+                    <>
+                      {' · '}
+                      <Link
+                        className="ak-link"
+                        href={`/descargar-documentos?cliente=${p.code ?? ''}`}
+                      >
+                        vuelve a subir el listado
+                      </Link>
                     </>
                   ) : null}
                   {' · '}
