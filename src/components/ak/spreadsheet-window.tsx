@@ -11,6 +11,13 @@
  * a file. Sheets are tabs, the formula bar shows the real formula of the
  * selected cell when the file has one, and "Descargar" is always in the title
  * bar.
+ *
+ * Core writes the reports' totals as live formulas with no cached value, so the
+ * cells arrive empty. Their values are computed here, after the sheets are on
+ * screen, by the preview's own engine (`@/lib/ak/formula-eval`) over the
+ * workbook's full data -- not the capped view -- and rendered with the cell's
+ * own number format. A formula the engine cannot compute keeps showing its
+ * formula text, as it did before.
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -25,6 +32,9 @@ import { createPortal } from "react-dom";
 import { useQuery } from "@tanstack/react-query";
 import * as XLSX from "xlsx";
 import { apiClient } from "@/lib/api/client";
+// Type-only: the engine itself is imported with await import(), so nothing of
+// it is downloaded until a preview window opens.
+import type { CellValue, EvalSource, GridCell, SheetGrid, TableDef } from "@/lib/ak/formula-eval";
 
 /** Above this the file is not parsed in the browser: it is offered as a download. */
 const MAX_PARSE_BYTES = 15 * 1024 * 1024;
@@ -42,6 +52,8 @@ export interface Cell {
   text: string;
   formula?: string;
   numeric: boolean;
+  /** The cell's own number format, kept for formula cells so the computed value is formatted like a literal one. */
+  numFmt?: string;
   /** Inline style taken from the file (fill, font, alignment, borders). */
   style?: CSSProperties;
   colSpan?: number;
@@ -70,6 +82,12 @@ interface Workbook {
   filename: string;
   blob: Blob;
   tooBig?: boolean;
+  /**
+   * Every sheet's full, uncapped data plus the workbook's table definitions,
+   * for the formula evaluator. Absent when the file was read by SheetJS, which
+   * does not give the engine what it needs.
+   */
+  evalSource?: EvalSource;
 }
 
 function colLetter(index: number): string {
@@ -505,15 +523,222 @@ function colWidthPx(width: number | undefined): number {
   return Math.round((width ?? DEFAULT_COL_WIDTH) * 7 + 5);
 }
 
+// ---------------------------------------------------------------------------
+// Formula evaluation: the data the engine runs over
+// ---------------------------------------------------------------------------
+
+/** ExcelJS's table model, as a worksheet exposes it. */
+interface ExcelTableModel {
+  name?: string;
+  displayName?: string;
+  tableRef?: string;
+  ref?: string;
+  headerRow?: boolean;
+  totalsRow?: boolean;
+  columns?: { name?: string }[];
+}
+
+/** "A2:U34" to 0-based corners. */
+function parseRangeRef(ref: string): { r1: number; c1: number; r2: number; c2: number } | undefined {
+  const m = /^\$?([A-Za-z]{1,3})\$?([0-9]+):\$?([A-Za-z]{1,3})\$?([0-9]+)$/.exec(ref.trim());
+  if (!m) return undefined;
+  const col = (letters: string) => {
+    let n = 0;
+    for (const ch of letters.toUpperCase()) n = n * 26 + (ch.charCodeAt(0) - 64);
+    return n - 1;
+  };
+  return {
+    r1: Number(m[2]) - 1,
+    c1: col(m[1]),
+    r2: Number(m[4]) - 1,
+    c2: col(m[3]),
+  };
+}
+
+/**
+ * The value of a cell as the evaluator sees it: dates become Excel serials
+ * (what the formulas' DATE() comparisons are against) and everything the
+ * engine cannot treat as a value becomes blank.
+ */
+function gridValue(value: unknown, dateToSerial: (d: Date) => number): CellValue | { error: string } {
+  if (value === null || value === undefined) return null;
+  if (typeof value === "number" || typeof value === "string" || typeof value === "boolean") return value;
+  if (value instanceof Date) return dateToSerial(value);
+  const v = value as { richText?: { text: string }[]; text?: unknown; error?: string; result?: unknown };
+  if (typeof v.error === "string") return { error: v.error };
+  if (Array.isArray(v.richText)) return v.richText.map((t) => t.text).join("");
+  if (v.text !== undefined) return gridValue(v.text, dateToSerial);
+  return null;
+}
+
+/**
+ * Every sheet's data in full -- not the 400-row/60-column view -- plus the
+ * workbook's tables, so a total over a sheet sees every row it sums.
+ */
+function buildEvalSource(
+  wb: InstanceType<ExcelJSModule["Workbook"]>,
+  ValueType: ExcelJSModule["ValueType"],
+  dateToSerial: (d: Date) => number,
+): EvalSource {
+  const sheets: SheetGrid[] = [];
+  const tables: TableDef[] = [];
+
+  for (const ws of wb.worksheets) {
+    const rows: (GridCell | undefined)[][] = [];
+    const nRows = ws.rowCount;
+    const nCols = ws.columnCount;
+    for (let r = 1; r <= nRows; r++) {
+      const row = ws.findRow(r);
+      if (!row) {
+        rows.push([]);
+        continue;
+      }
+      const out: (GridCell | undefined)[] = [];
+      for (let c = 1; c <= nCols; c++) {
+        const cell = row.findCell(c);
+        // A cell covered by a merge holds no value of its own in Excel.
+        if (!cell || cell.type === ValueType.Merge) {
+          out.push(undefined);
+          continue;
+        }
+        if (cell.type === ValueType.Formula) {
+          const value = gridValue(cell.result, dateToSerial);
+          const formula = typeof cell.formula === "string" ? cell.formula : undefined;
+          out.push(
+            typeof value === "object" && value !== null
+              ? { value: null, error: value.error, formula }
+              : { value, formula },
+          );
+          continue;
+        }
+        const value = gridValue(cell.value, dateToSerial);
+        if (typeof value === "object" && value !== null) {
+          out.push({ value: null, error: value.error });
+          continue;
+        }
+        out.push(value === null ? undefined : { value });
+      }
+      rows.push(out);
+    }
+    sheets.push({ name: ws.name, cells: rows });
+
+    const wsTables = (ws as unknown as { tables?: Record<string, { table?: ExcelTableModel } | ExcelTableModel> })
+      .tables;
+    for (const entry of Object.values(wsTables || {})) {
+      const model = ((entry as { table?: ExcelTableModel }).table ?? entry) as ExcelTableModel;
+      const ref = model.tableRef ?? model.ref;
+      const name = model.name ?? model.displayName;
+      const headers = (model.columns || []).map((c) => c.name ?? "");
+      if (!ref || !name || headers.length === 0) continue;
+      const corners = parseRangeRef(ref);
+      if (!corners) continue;
+      tables.push({
+        name,
+        sheet: ws.name,
+        headers,
+        headerRow: model.headerRow ? corners.r1 : undefined,
+        firstDataRow: model.headerRow ? corners.r1 + 1 : corners.r1,
+        lastDataRow: model.totalsRow ? corners.r2 - 1 : corners.r2,
+        totalsRow: model.totalsRow ? corners.r2 : undefined,
+        firstCol: corners.c1,
+      });
+    }
+  }
+
+  return { sheets, tables };
+}
+
+/** The value a computed formula cell shows, formatted like a literal number. */
+export interface ComputedCell {
+  text: string;
+  color?: string;
+  numeric: boolean;
+}
+
+/** How many formula cells of a sheet got a value, and how many stayed as text. */
+export interface FormulaStats {
+  sheet: string;
+  computed: number;
+  text: number;
+}
+
+export function computedKey(sheet: string, row: number, col: number): string {
+  return `${sheet}\u0000${row}:${col}`;
+}
+
+/**
+ * The value of every formula cell the preview shows, computed in the browser
+ * over the workbook's full data.
+ *
+ * The engine is imported here, so it is downloaded with the preview and not
+ * with the page. A cell the engine cannot compute is simply absent from the
+ * result and keeps showing its formula: never a wrong number.
+ */
+export async function computeFormulaValues(
+  sheets: Sheet[],
+  source: EvalSource,
+): Promise<{ values: Map<string, ComputedCell>; stats: FormulaStats[] }> {
+  const { createEvaluator } = await import("@/lib/ak/formula-eval");
+  const evaluator = createEvaluator(source);
+  const values = new Map<string, ComputedCell>();
+  const stats: FormulaStats[] = [];
+  const reasons = new Map<string, number>();
+
+  for (const sheet of sheets) {
+    let computed = 0;
+    let text = 0;
+    for (let r = 0; r < sheet.rows.length; r++) {
+      const row = sheet.rows[r];
+      for (let c = 0; c < row.length; c++) {
+        const cell = row[c];
+        if (!cell.formula) continue;
+        const value = evaluator.evaluate(sheet.name, r, c);
+        if (value === undefined) {
+          text++;
+          const reason = evaluator.lastReason() ?? "unknown";
+          reasons.set(reason, (reasons.get(reason) ?? 0) + 1);
+          continue;
+        }
+        const formatted = formatValue(value, cell.numFmt);
+        values.set(computedKey(sheet.name, r, c), formatted);
+        computed++;
+      }
+    }
+    if (computed || text) stats.push({ sheet: sheet.name, computed, text });
+  }
+
+  if (stats.length) {
+    console.debug(
+      "preview formulas:",
+      stats.map((s) => `${s.sheet} ${s.computed}/${s.computed + s.text}`).join(", "),
+    );
+  }
+  for (const [reason, count] of [...reasons].sort((a, b) => b[1] - a[1]).slice(0, 5)) {
+    console.debug(`preview formulas left as text (${count}x): ${reason}`);
+  }
+  return { values, stats };
+}
+
+// ---------------------------------------------------------------------------
+// Workbook parsing
+// ---------------------------------------------------------------------------
+
 export async function parseWorkbookStyled(buffer: ArrayBuffer): Promise<Sheet[]> {
+  return (await readWorkbookStyled(buffer)).sheets;
+}
+
+export async function readWorkbookStyled(
+  buffer: ArrayBuffer,
+): Promise<{ sheets: Sheet[]; evalSource: EvalSource }> {
   const imported = (await import("exceljs")) as ExcelJSModule & { default?: ExcelJSModule };
   const ExcelJS = (imported.default ?? imported) as ExcelJSModule;
   patchExcelJs(ExcelJS);
   const wb = new ExcelJS.Workbook();
   await wb.xlsx.load(buffer);
   const { ValueType } = ExcelJS;
+  const { dateToSerial } = await import("@/lib/ak/formula-eval");
 
-  return wb.worksheets
+  const sheets = wb.worksheets
     .filter((ws) => ws.state !== "hidden" && ws.state !== "veryHidden")
     .map((ws): Sheet => {
       const totalRows = ws.rowCount;
@@ -602,6 +827,7 @@ export async function parseWorkbookStyled(buffer: ArrayBuffer): Promise<Sheet[]>
             text,
             formula,
             numeric,
+            numFmt: formula ? cell.numFmt : undefined,
             href: linkHref(cell.hyperlink),
             style: cellStyle(cell, numeric, color, rightEdge, bottomEdge),
             rowSpan: span && span.rowSpan > 1 ? span.rowSpan : undefined,
@@ -635,6 +861,8 @@ export async function parseWorkbookStyled(buffer: ArrayBuffer): Promise<Sheet[]>
         frozenRows,
       };
     });
+
+  return { sheets, evalSource: buildEvalSource(wb, ValueType, dateToSerial) };
 }
 
 /** SheetJS reading: values and formulas only. Used when ExcelJS cannot read the file. */
@@ -719,14 +947,41 @@ function useWorkbook(jobId: string | undefined, enabled: boolean) {
         return { sheets: [], filename, blob: result.blob, tooBig: true };
       }
       const buffer = await result.blob.arrayBuffer();
-      let sheets: Sheet[];
       try {
-        sheets = await parseWorkbookStyled(buffer);
+        const { sheets, evalSource } = await readWorkbookStyled(buffer);
+        return { sheets, filename, blob: result.blob, evalSource };
       } catch (err) {
         console.error("ExcelJS could not read the workbook; falling back to SheetJS", err);
-        sheets = parseWorkbookPlain(buffer);
+        // Without ExcelJS there is no full data and no table definitions, so
+        // formulas keep showing their text.
+        return { sheets: parseWorkbookPlain(buffer), filename, blob: result.blob };
       }
-      return { sheets, filename, blob: result.blob };
+    },
+  });
+}
+
+/**
+ * The computed value of the formula cells, filled in after the sheets are on
+ * screen: the preview never waits for the engine, so a workbook with a
+ * thousand formulas opens as fast as it did before.
+ */
+function useFormulaValues(jobId: string | undefined, workbook: Workbook | undefined) {
+  const source = workbook?.evalSource;
+  const sheets = workbook?.sheets;
+  return useQuery<Map<string, ComputedCell>>({
+    queryKey: ["job-excel-formulas", jobId],
+    enabled: !!jobId && !!source && !!sheets,
+    staleTime: Infinity,
+    gcTime: 15 * 60 * 1000,
+    retry: false,
+    queryFn: async () => {
+      try {
+        const { values } = await computeFormulaValues(sheets!, source!);
+        return values;
+      } catch (err) {
+        console.error("the formula engine failed; formulas keep showing their text", err);
+        return new Map<string, ComputedCell>();
+      }
     },
   });
 }
@@ -749,20 +1004,29 @@ function saveBlob(blob: Blob, filename: string) {
 /**
  * The visible content of one cell.
  *
- * Core writes live formulas without a cached value, so a formula cell shows
- * its formula until Excel computes it. `unclipped` is set when the sheet gave
- * real column widths: the column is then as wide as the file says, so the
- * text is not ellipsised into it.
+ * Core writes live formulas without a cached value. `computed` is the value the
+ * preview's own engine worked out for such a cell; without one the cell shows
+ * its formula, as it did before the engine existed. `unclipped` is set when the
+ * sheet gave real column widths: the column is then as wide as the file says,
+ * so the text is not ellipsised into it.
  *
  * A cell whose hyperlink the browser can follow renders as an anchor, in the
  * colour and underline the file gives the cell, and opens in a new tab so the
  * preview stays where it is.
  */
-export function CellContent({ cell, unclipped }: { cell: Cell; unclipped: boolean }) {
+export function CellContent({
+  cell,
+  unclipped,
+  computed,
+}: {
+  cell: Cell;
+  unclipped: boolean;
+  computed?: ComputedCell;
+}) {
   const style: CSSProperties | undefined = unclipped
     ? { maxWidth: "none", textOverflow: "clip", whiteSpace: cell.style?.whiteSpace }
     : undefined;
-  const shown = cell.text || cell.formula || "";
+  const shown = cell.text || (computed ? computed.text : cell.formula) || "";
   if (cell.href) {
     return (
       <a className="cv" style={style} href={cell.href} target="_blank" rel="noopener noreferrer">
@@ -774,6 +1038,130 @@ export function CellContent({ cell, unclipped }: { cell: Cell; unclipped: boolea
     <span className="cv" style={style}>
       {shown}
     </span>
+  );
+}
+
+/**
+ * One sheet as a grid: the column letters, the row numbers, the file's own
+ * widths, heights, frozen rows and merged cells.
+ *
+ * A formula cell shows the value `computed` holds for it, formatted by the
+ * cell's own number format; without one it keeps the grey italic formula text
+ * (class "fm"), which is what the preview showed before it could compute.
+ */
+export function SheetGridTable({
+  sheet,
+  computed,
+  selected,
+  onSelect,
+  gridRef,
+}: {
+  sheet: Sheet;
+  computed?: Map<string, ComputedCell>;
+  selected?: { r: number; c: number } | null;
+  onSelect?: (at: { r: number; c: number }) => void;
+  gridRef?: React.Ref<HTMLDivElement>;
+}) {
+  const widths = sheet.colWidths;
+  const tableWidth = widths ? widths.reduce((a, b) => a + b, 0) + 38 : undefined;
+  const frozen = sheet.frozenRows ?? 0;
+  const frozenTop: number[] = [];
+  for (let r = 0, top = LETTER_ROW_PX; r < frozen; r++) {
+    frozenTop.push(top);
+    top += sheet.rowHeights?.[r] ?? 20;
+  }
+  return (
+    <div className="grid" ref={gridRef}>
+      {/* "grid" is also Tailwind's display:grid, which would stretch a short
+          sheet's rows to fill the window; alignSelf keeps rows at their height. */}
+      <table
+        style={
+          widths
+            ? { tableLayout: "fixed", width: tableWidth, minWidth: 0, alignSelf: "start" }
+            : { alignSelf: "start" }
+        }
+      >
+        {widths ? (
+          <colgroup>
+            <col style={{ width: 38 }} />
+            {widths.map((w, c) => (
+              <col key={c} style={{ width: w }} />
+            ))}
+          </colgroup>
+        ) : null}
+        <thead>
+          <tr className="cl">
+            <th className="rn" />
+            {Array.from({ length: sheet.cols }).map((_, c) => (
+              <th key={c} style={widths ? { maxWidth: "none" } : undefined}>
+                {colLetter(c)}
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {sheet.rows.map((row, r) => {
+            const sticky: CSSProperties | undefined =
+              r < frozen ? { position: "sticky", top: frozenTop[r], zIndex: 2 } : undefined;
+            return (
+              <tr key={r} style={sheet.rowHeights ? { height: sheet.rowHeights[r] } : undefined}>
+                <td className="rn" style={sticky ? { ...sticky, zIndex: 3, left: 0 } : undefined}>
+                  {r + 1}
+                </td>
+                {row.map((cell, c) => {
+                  if (cell.covered) return null;
+                  const value =
+                    cell.formula && !cell.text
+                      ? computed?.get(computedKey(sheet.name, r, c))
+                      : undefined;
+                  // A computed number takes the colour its format asks for
+                  // ("[Red]" on negatives) and the right alignment a literal
+                  // number gets, which the empty cell could not be given.
+                  const valueStyle: CSSProperties | undefined = value
+                    ? {
+                        ...(value.color ? { color: value.color } : null),
+                        ...(value.numeric && !cell.style?.textAlign
+                          ? { textAlign: "right" as const }
+                          : null),
+                      }
+                    : undefined;
+                  return (
+                    <td
+                      key={c}
+                      rowSpan={cell.rowSpan}
+                      colSpan={cell.colSpan}
+                      className={[
+                        cell.numeric || value?.numeric ? "n" : "",
+                        !cell.text && cell.formula && !value ? "fm" : "",
+                        selected && selected.r === r && selected.c === c ? "sel" : "",
+                      ]
+                        .filter(Boolean)
+                        .join(" ")}
+                      style={
+                        widths
+                          ? {
+                              height: "auto",
+                              maxWidth: "none",
+                              textOverflow: "clip",
+                              ...(sticky ? { ...sticky, background: "#fff" } : null),
+                              ...cell.style,
+                              ...valueStyle,
+                            }
+                          : valueStyle
+                      }
+                      onClick={() => onSelect?.({ r, c })}
+                      title={cell.formula || cell.text}
+                    >
+                      <CellContent cell={cell} unclipped={!!widths} computed={value} />
+                    </td>
+                  );
+                })}
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </div>
   );
 }
 
@@ -806,6 +1194,7 @@ export function SpreadsheetWindow({
 
   const { data, isLoading, error } = useWorkbook(jobId, true);
   const sheet = data?.sheets[sheetIndex];
+  const { data: computed } = useFormulaValues(jobId, data);
 
   const closeBig = useCallback(() => {
     if (startBig) {
@@ -904,92 +1293,14 @@ export function SpreadsheetWindow({
     if (!sheet || sheet.rows.length === 0) {
       return <div className="state">Esta hoja está vacía.</div>;
     }
-    const widths = sheet.colWidths;
-    const tableWidth = widths ? widths.reduce((a, b) => a + b, 0) + 38 : undefined;
-    const frozen = sheet.frozenRows ?? 0;
-    const frozenTop: number[] = [];
-    for (let r = 0, top = LETTER_ROW_PX; r < frozen; r++) {
-      frozenTop.push(top);
-      top += sheet.rowHeights?.[r] ?? 20;
-    }
     return (
-      <div className="grid" ref={gridRef}>
-        {/* "grid" is also Tailwind's display:grid, which would stretch a short
-            sheet's rows to fill the window; alignSelf keeps rows at their height. */}
-        <table
-          style={
-            widths
-              ? { tableLayout: "fixed", width: tableWidth, minWidth: 0, alignSelf: "start" }
-              : { alignSelf: "start" }
-          }
-        >
-          {widths ? (
-            <colgroup>
-              <col style={{ width: 38 }} />
-              {widths.map((w, c) => (
-                <col key={c} style={{ width: w }} />
-              ))}
-            </colgroup>
-          ) : null}
-          <thead>
-            <tr className="cl">
-              <th className="rn" />
-              {Array.from({ length: sheet.cols }).map((_, c) => (
-                <th key={c} style={widths ? { maxWidth: "none" } : undefined}>
-                  {colLetter(c)}
-                </th>
-              ))}
-            </tr>
-          </thead>
-          <tbody>
-            {sheet.rows.map((row, r) => {
-              const sticky: CSSProperties | undefined =
-                r < frozen ? { position: "sticky", top: frozenTop[r], zIndex: 2 } : undefined;
-              return (
-                <tr key={r} style={sheet.rowHeights ? { height: sheet.rowHeights[r] } : undefined}>
-                  <td
-                    className="rn"
-                    style={sticky ? { ...sticky, zIndex: 3, left: 0 } : undefined}
-                  >
-                    {r + 1}
-                  </td>
-                  {row.map((cell, c) =>
-                    cell.covered ? null : (
-                      <td
-                        key={c}
-                        rowSpan={cell.rowSpan}
-                        colSpan={cell.colSpan}
-                        className={[
-                          cell.numeric ? "n" : "",
-                          !cell.text && cell.formula ? "fm" : "",
-                          selected && selected.r === r && selected.c === c ? "sel" : "",
-                        ]
-                          .filter(Boolean)
-                          .join(" ")}
-                        style={
-                          widths
-                            ? {
-                                height: "auto",
-                                maxWidth: "none",
-                                textOverflow: "clip",
-                                ...(sticky ? { ...sticky, background: "#fff" } : null),
-                                ...cell.style,
-                              }
-                            : undefined
-                        }
-                        onClick={() => setSelected({ r, c })}
-                        title={cell.formula || cell.text}
-                      >
-                        <CellContent cell={cell} unclipped={!!widths} />
-                      </td>
-                    ),
-                  )}
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
-      </div>
+      <SheetGridTable
+        sheet={sheet}
+        computed={computed}
+        selected={selected}
+        onSelect={setSelected}
+        gridRef={gridRef}
+      />
     );
   };
 
