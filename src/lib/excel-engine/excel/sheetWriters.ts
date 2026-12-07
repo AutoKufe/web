@@ -1,10 +1,13 @@
-// Port of core/excel_engine/excel/sheet_writers.py (generic, voided-txn and Exógena NIT helpers).
+// Port of core/excel_engine/excel/sheet_writers.py (generic, voided-txn, Consolidado and Exógena NIT helpers).
 import { ALERT_COLOR, ALERT_LEGEND, WARNING_COLOR } from "./colors";
 import { type AlertState, precomputeSpecialZebraInfo } from "./coloring";
-import type { SpecFormat, SpecWorksheet } from "./spec";
-import { StreamingExcelWriter } from "./writer";
+import { type CellValue, PyDate, type SpecFormat, type SpecWorksheet } from "./spec";
+import { getColumnLetter, StreamingExcelWriter } from "./writer";
+import { FIELDS, SHEETS, TABLES } from "../config/fieldNames";
+import { TIPOS_IMPUESTOS } from "../config/codigosDian";
+import { DEFAULT_TEXT } from "../config/constants";
 import { Dec } from "../utils/pyDecimal";
-import { type Doc, pyStr, truthy } from "../utils/py";
+import { type Doc, get, pyFloat, pyStr, truthy } from "../utils/py";
 
 export interface AlertRecord {
   doc_id: string;
@@ -217,4 +220,417 @@ export function filterNitsWithValues(
   const out = new Map<string, string>();
   for (const [nit, name] of nitToName) if (withValues.has(nit)) out.set(nit, name);
   return out;
+}
+
+// ---------------------------------------------------------------------------
+// Consolidado (sheet_writers.py write_consolidado_sheet and its helpers)
+// ---------------------------------------------------------------------------
+
+/** One consolidado period: title null means a single untitled block. */
+export interface ConsolidadoPeriod {
+  title: string | null;
+  start: PyDate | null;
+  end: PyDate | null;
+  complete: boolean;
+}
+
+/** A dynamic section definition (generator.py dynamic_sections entry). */
+export interface ConsolidadoDynamicSection {
+  type?: string;
+  group_by?: string;
+  sheet?: string;
+  title?: string;
+  value_column?: string;
+  aggregation?: string;
+  data?: Doc[];
+}
+
+interface ConsolidadoSection {
+  type: string;
+  title: string;
+  style: string;
+  table?: string;
+  value_column?: string;
+  data?: Doc[];
+}
+
+/** (row, concept, value, is_formula, style, is_title, is_header, is_highlight, col_offset) */
+type ConsolidadoItem = [number, string, CellValue | null, boolean, string, boolean, boolean, boolean, number];
+
+const NAME_TO_CODE: Map<string, string> = new Map(Object.entries(TIPOS_IMPUESTOS).map(([k, v]) => [v, k]));
+
+function dianCode(taxName: string): number {
+  const code = NAME_TO_CODE.get(taxName) ?? "999";
+  return /^\s*[+-]?\d+\s*$/.test(code) ? parseInt(code, 10) : 999;
+}
+
+const pySplit = (s: string): string[] => s.split(/\s+/).filter((p) => p.length > 0);
+
+/** Python sorted() over str: code point order. */
+const cmpStr = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
+
+/** _discover_consolidado_columns. */
+export function discoverConsolidadoColumns(
+  ingresosHeaders: string[] | null,
+  egresosHeaders: string[] | null,
+): { allColumns: string[]; taxTypeGroups: Map<string, string[]>; ingresosCols: Set<string>; egresosCols: Set<string> } {
+  const taxPatterns = ["IVA", "INC", "ICA", "Exento", "Total"];
+  const isTaxColumn = (col: string): boolean => {
+    if (col === "Exento" || col === "Total") return true;
+    return taxPatterns.some((p) => col.startsWith(p) || col.startsWith(`Base ${p}`));
+  };
+  const ingresosCols = new Set((ingresosHeaders ?? []).filter(isTaxColumn));
+  const egresosCols = new Set((egresosHeaders ?? []).filter(isTaxColumn));
+  const all = [...new Set([...ingresosCols, ...egresosCols])].sort(cmpStr);
+
+  const groups = new Map<string, string[]>();
+  const push = (k: string, col: string) => {
+    if (!groups.has(k)) groups.set(k, []);
+    groups.get(k)!.push(col);
+  };
+  for (const col of all) {
+    if (col === "Exento" || col === "Total") push(col, col);
+    else if (col.startsWith("Base ")) {
+      const parts = pySplit(col.slice(5));
+      if (parts.length) push(`Base ${parts[0]}`, col);
+    } else {
+      const parts = pySplit(col);
+      if (parts.length) push(parts[0], col);
+    }
+  }
+
+  const parseColumn = (col: string): [boolean, string, Dec] => {
+    const isBase = col.startsWith("Base ");
+    const namePart = isBase ? col.slice(5) : col;
+    const parts = pySplit(namePart);
+    if (parts.length >= 2) {
+      const perc = Dec.parse(parts[1].replace(/%/g, "").trim()) ?? Dec.parse("-999")!;
+      return [isBase, parts[0], perc];
+    }
+    return [isBase, namePart, Dec.parse("0")!];
+  };
+
+  // Python iterates a set here; ties between equal keys follow sorted order.
+  const grouped: { tax: string; perc: Dec; slot: { tax: string | null; base: string | null } }[] = [];
+  for (const col of all) {
+    if (col === "Exento" || col === "Total") continue;
+    const [isBase, taxName, perc] = parseColumn(col);
+    let entry = grouped.find((g) => g.tax === taxName && g.perc.cmp(perc) === 0);
+    if (!entry) {
+      entry = { tax: taxName, perc, slot: { tax: null, base: null } };
+      grouped.push(entry);
+    }
+    if (isBase) entry.slot.base = col;
+    else entry.slot.tax = col;
+  }
+  grouped.sort((a, b) => dianCode(a.tax) - dianCode(b.tax) || b.perc.cmp(a.perc));
+
+  const allColumns: string[] = [];
+  for (const g of grouped) {
+    if (g.slot.tax) allColumns.push(g.slot.tax);
+    if (g.slot.base) allColumns.push(g.slot.base);
+  }
+  if (all.includes("Exento")) allColumns.push("Exento");
+  if (all.includes("Total")) allColumns.push("Total");
+
+  const position = new Map<string, number>();
+  allColumns.forEach((c, i) => position.set(c, i));
+  for (const [k, cols] of groups) {
+    groups.set(k, [...cols].sort((a, b) => (position.get(a) ?? position.size) - (position.get(b) ?? position.size) || cmpStr(a, b)));
+  }
+  return { allColumns, taxTypeGroups: groups, ingresosCols, egresosCols };
+}
+
+/** _discover_retention_columns. */
+export function discoverRetentionColumns(
+  ingresosHeaders: string[] | null,
+  egresosHeaders: string[] | null,
+): { allRetColumns: string[]; ingresosRetCols: Set<string>; egresosRetCols: Set<string> } {
+  const isRet = (col: string) => col.startsWith("Rete") || col.startsWith("Base Rete");
+  const ingresosRetCols = new Set((ingresosHeaders ?? []).filter(isRet));
+  const egresosRetCols = new Set((egresosHeaders ?? []).filter(isRet));
+  const allRetColumns = [...new Set([...ingresosRetCols, ...egresosRetCols])].sort(cmpStr);
+  return { allRetColumns, ingresosRetCols, egresosRetCols };
+}
+
+/** _format_date_for_sumifs for date objects. */
+const sumifsDate = (d: PyDate | null): [string, string, string] | null => (d ? [String(d.year), String(d.month), String(d.day)] : null);
+
+/** Python float(total) if total else 0, with 0 on ValueError/TypeError. */
+function totalAsFloat(v: unknown): number {
+  if (!truthy(v)) return 0;
+  if (v instanceof Dec) return Number(v.toString());
+  return pyFloat(v) ?? 0;
+}
+
+/** write_consolidado_sheet. */
+export function writeConsolidadoSheet(
+  writer: StreamingExcelWriter,
+  ws: SpecWorksheet,
+  ingresosData: Doc[],
+  egresosData: Doc[],
+  ingresosHeaders: string[] | null,
+  egresosHeaders: string[] | null,
+  dynamicSections: ConsolidadoDynamicSection[] | null = null,
+  periods: ConsolidadoPeriod[] | null = null,
+): void {
+  const LEFT = 0;
+  const RIGHT = 3;
+  ws.setColumn(0, 0, 40);
+  ws.setColumn(1, 1, 20);
+  ws.setColumn(2, 2, 3);
+  ws.setColumn(3, 3, 40);
+  ws.setColumn(4, 4, 20);
+
+  const periodList = periods ?? [{ title: null, start: null, end: null, complete: true }];
+
+  const { allColumns, taxTypeGroups, ingresosCols, egresosCols } = discoverConsolidadoColumns(ingresosHeaders, egresosHeaders);
+  const { allRetColumns, ingresosRetCols, egresosRetCols } = discoverRetentionColumns(ingresosHeaders, egresosHeaders);
+  const ingresosOrdered = allColumns.filter((c) => ingresosCols.has(c));
+  const egresosOrdered = allColumns.filter((c) => egresosCols.has(c));
+  const egresosRetOrdered = allRetColumns.filter((c) => egresosRetCols.has(c));
+  const practicadasOrdered = allRetColumns.filter((c) => ingresosRetCols.has(c) || egresosRetCols.has(c));
+
+  const sections: ConsolidadoSection[] = [];
+  const hasIngresos = ingresosData.length > 0 && ingresosOrdered.length > 0;
+  const hasEgresos = egresosData.length > 0 && egresosOrdered.length > 0;
+  if (hasIngresos) sections.push({ type: "income", title: SHEETS.income, style: "income" });
+  if (hasEgresos) sections.push({ type: "expenses", title: SHEETS.expenses, style: "expenses" });
+  if (hasIngresos || hasEgresos) sections.push({ type: "difference", title: "Diferencia", style: "difference" });
+  if (practicadasOrdered.length) sections.push({ type: "rete_practicadas", title: "Rete Practicadas", style: "withholdings" });
+  if (egresosRetOrdered.length) sections.push({ type: "rete_a_favor", title: "Rete a Favor", style: "withholdings" });
+  for (const dyn of dynamicSections ?? []) {
+    const source = dyn.sheet ?? "income";
+    sections.push({
+      type: dyn.type ?? "group_by_header",
+      title: dyn.title ?? "Dynamic",
+      style: source === "income" ? "income" : "expenses",
+      table: TABLES[source] ?? TABLES.income,
+      value_column: dyn.value_column ?? "Total",
+      data: dyn.data ?? [],
+    });
+  }
+  const leftCount = Math.floor((sections.length + 1) / 2);
+  const leftSections = sections.slice(0, leftCount);
+  const rightSections = sections.slice(leftCount);
+
+  const leftContent: ConsolidadoItem[] = [];
+  const rightContent: ConsolidadoItem[] = [];
+  let ingresosRowMap = new Map<string, number>();
+  let egresosRowMap = new Map<string, number>();
+
+  const dateColumn = FIELDS.reception_date;
+  const docTypeColumn = FIELDS.document_type;
+  const SUPPORT_DOC_CRITERIA = "Documento Soporte*";
+
+  const buildSection = (
+    section: ConsolidadoSection,
+    out: ConsolidadoItem[],
+    startRow: number,
+    colOffset: number,
+    periodStart: PyDate | null,
+    periodEnd: PyDate | null,
+  ): [number, Map<string, number>] => {
+    const style = section.style;
+    const rowMap = new Map<string, number>();
+    let row = startRow;
+    const s = sumifsDate(periodStart);
+    const e = sumifsDate(periodEnd);
+    const hasDate = s !== null && e !== null;
+    const dateRange = (table: string) =>
+      `${table}[${dateColumn}],">="&DATE(${s![0]},${s![1]},${s![2]}),${table}[${dateColumn}],"<="&DATE(${e![0]},${e![1]},${e![2]})`;
+
+    if (["income", "expenses", "rete_practicadas", "rete_a_favor"].includes(section.type)) {
+      let tableName: string;
+      let columns: string[];
+      let available: Set<string>;
+      if (section.type === "income") [tableName, columns, available] = [TABLES.income, ingresosOrdered, ingresosCols];
+      else if (section.type === "expenses") [tableName, columns, available] = [TABLES.expenses, egresosOrdered, egresosCols];
+      else if (section.type === "rete_practicadas") [tableName, columns, available] = [TABLES.income, practicadasOrdered, new Set([...ingresosRetCols, ...egresosRetCols])];
+      else [tableName, columns, available] = [TABLES.expenses, egresosRetOrdered, egresosRetCols];
+
+      out.push([row++, section.title, null, false, style, true, false, false, colOffset]);
+      out.push([row++, "Concepto", "Valor", false, style, false, true, false, colOffset]);
+
+      const sumifs = (table: string, col: string, extra = ""): string => {
+        const criteria = ((hasDate ? dateRange(table) + "," : "") + extra).replace(/,+$/, "");
+        return criteria ? `IFERROR(SUMIFS(${table}[${col}],${criteria}),0)` : `IFERROR(SUM(${table}[${col}]),0)`;
+      };
+      const supportCriteria = `${TABLES.expenses}[${docTypeColumn}],"${SUPPORT_DOC_CRITERIA}",`;
+
+      for (const col of columns) {
+        const highlight = col === "Total" || col === "Exento";
+        if (available.has(col)) {
+          let formula: string;
+          if (section.type === "rete_practicadas") {
+            const terms: string[] = [];
+            if (ingresosRetCols.has(col)) terms.push(sumifs(TABLES.income, col));
+            if (egresosRetCols.has(col)) terms.push(sumifs(TABLES.expenses, col, supportCriteria));
+            formula = "=" + terms.join("+");
+          } else if (section.type === "rete_a_favor") {
+            formula = `=${sumifs(TABLES.expenses, col)}-${sumifs(TABLES.expenses, col, supportCriteria)}`;
+          } else if (hasDate) {
+            formula = `=IFERROR(SUMIFS(${tableName}[${col}],${dateRange(tableName)}),0)`;
+          } else {
+            formula = `=IFERROR(SUM(${tableName}[${col}]),0)`;
+          }
+          out.push([row, col, formula, true, style, false, false, highlight, colOffset]);
+        } else {
+          out.push([row, col, 0, false, style, false, false, highlight, colOffset]);
+        }
+        rowMap.set(col, row);
+        row++;
+      }
+      row++;
+    } else if (section.type === "difference") {
+      out.push([row++, "Diferencia (Ingresos - Egresos)", null, false, "difference", true, false, false, colOffset]);
+      out.push([row++, "Concepto", "Valor", false, "difference", false, true, false, colOffset]);
+      const special = ["Exento", "Total"];
+      const allTypes = [...taxTypeGroups.keys()];
+      const baseTypes = allTypes.filter((t) => t.startsWith("Base ") && !special.includes(t));
+      const taxTypes = allTypes.filter((t) => !t.startsWith("Base ") && !special.includes(t));
+      const sortedTypes: string[] = [];
+      for (const tax of [...taxTypes].sort((a, b) => dianCode(a) - dianCode(b))) {
+        sortedTypes.push(tax);
+        if (baseTypes.includes(`Base ${tax}`)) sortedTypes.push(`Base ${tax}`);
+      }
+      for (const base of [...baseTypes].sort((a, b) => dianCode(a.slice(5)) - dianCode(b.slice(5)))) {
+        if (!sortedTypes.includes(base)) sortedTypes.push(base);
+      }
+      sortedTypes.push(...special.filter((t) => taxTypeGroups.has(t)));
+      const letter = getColumnLetter(LEFT + 2);
+      for (const taxType of sortedTypes) {
+        const columns = taxTypeGroups.get(taxType) ?? [];
+        if (!columns.length) continue;
+        const ing: string[] = [];
+        const egr: string[] = [];
+        for (const col of columns) {
+          if (ingresosRowMap.has(col)) ing.push(`${letter}${ingresosRowMap.get(col)! + 1}`);
+          if (egresosRowMap.has(col)) egr.push(`${letter}${egresosRowMap.get(col)! + 1}`);
+        }
+        if (!ing.length && !egr.length) continue;
+        let formula: string;
+        if (ing.length && egr.length) formula = `=(${ing.join("+")})-(${egr.join("+")})`;
+        else if (ing.length) formula = `=${ing.join("+")}`;
+        else formula = `=-(${egr.join("+")})`;
+        out.push([row++, taxType, formula, true, "difference", false, false, special.includes(taxType), colOffset]);
+      }
+      row++;
+    } else if (section.type === "group_by_header") {
+      const tableName = section.table ?? TABLES.income;
+      const valueColumn = section.value_column ?? "Total";
+      const municipalityColumn = FIELDS.municipality;
+      const totals = new Map<string, number>();
+      for (const doc of section.data ?? []) {
+        const municipio = get(doc, "Municipio", get(doc, "Ciudad", ""));
+        if (truthy(municipio) && municipio !== DEFAULT_TEXT) {
+          const key = pyStr(municipio);
+          totals.set(key, (totals.get(key) ?? 0) + totalAsFloat(get(doc, "Total", 0)));
+        }
+      }
+      if (totals.size) {
+        const sorted = [...totals.keys()].sort((a, b) => totals.get(b)! - totals.get(a)!);
+        out.push([row++, section.title, null, false, style, true, false, false, colOffset]);
+        out.push([row++, "Municipio", "Total", false, style, false, true, false, colOffset]);
+        for (const m of sorted) {
+          const formula = hasDate
+            ? `=IFERROR(SUMIFS(${tableName}[${valueColumn}],${tableName}[${municipalityColumn}],"${m}",${dateRange(tableName)}),0)`
+            : `=IFERROR(SUMIFS(${tableName}[${valueColumn}],${tableName}[${municipalityColumn}],"${m}"),0)`;
+          out.push([row++, m, formula, true, style, false, false, false, colOffset]);
+        }
+        const totalFormula = hasDate
+          ? `=IFERROR(SUMIFS(${tableName}[${valueColumn}],${dateRange(tableName)}),0)`
+          : `=IFERROR(SUM(${tableName}[${valueColumn}]),0)`;
+        out.push([row++, "Total", totalFormula, true, style, false, false, true, colOffset]);
+        row++;
+      }
+    }
+    return [row, rowMap];
+  };
+
+  let globalRow = 0;
+  periodList.forEach((period, idx) => {
+    if (period.title) {
+      leftContent.push([globalRow, period.title, null, false, "period_title", true, false, false, LEFT]);
+      globalRow += 2;
+    }
+    ingresosRowMap = new Map();
+    egresosRowMap = new Map();
+    let leftRow = globalRow;
+    for (const section of leftSections) {
+      const [r, map] = buildSection(section, leftContent, leftRow, LEFT, period.start, period.end);
+      leftRow = r;
+      if (section.type === "income") ingresosRowMap = map;
+      else if (section.type === "expenses") egresosRowMap = map;
+    }
+    let rightRow = globalRow;
+    for (const section of rightSections) {
+      const [r, map] = buildSection(section, rightContent, rightRow, RIGHT, period.start, period.end);
+      rightRow = r;
+      if (section.type === "income") ingresosRowMap = map;
+      else if (section.type === "expenses") egresosRowMap = map;
+    }
+    globalRow = Math.max(leftRow, rightRow);
+    if (idx < periodList.length - 1) globalRow += 2;
+  });
+
+  const byRow = (items: ConsolidadoItem[]) => {
+    const m = new Map<number, ConsolidadoItem[]>();
+    for (const it of items) {
+      if (!m.has(it[0])) m.set(it[0], []);
+      m.get(it[0])!.push(it);
+    }
+    return m;
+  };
+  const leftByRow = byRow(leftContent);
+  const rightByRow = byRow(rightContent);
+  for (let r = 0; r < globalRow; r++) {
+    for (const it of leftByRow.get(r) ?? []) writeConsolidadoCell(writer, ws, r, ...restOf(it));
+    for (const it of rightByRow.get(r) ?? []) writeConsolidadoCell(writer, ws, r, ...restOf(it));
+  }
+}
+
+const restOf = (it: ConsolidadoItem): [number, string, CellValue | null, boolean, string, boolean, boolean, boolean] =>
+  [it[8], it[1], it[2], it[3], it[4], it[5], it[6], it[7]];
+
+/** _write_consolidado_cell. */
+function writeConsolidadoCell(
+  writer: StreamingExcelWriter,
+  ws: SpecWorksheet,
+  row: number,
+  colOffset: number,
+  concept: string,
+  value: CellValue | null,
+  isFormula: boolean,
+  style: string,
+  isTitle: boolean,
+  isHeader: boolean,
+  isHighlight: boolean,
+): void {
+  const valueCol = colOffset + 1;
+  const fmt = (name: string) => writer.getFormat(`consolidado_${name}`);
+  if (style === "period_title" && isTitle) {
+    ws.mergeRange(row, 0, row, 4, concept, fmt("period_title"));
+    return;
+  }
+  if (isTitle) {
+    ws.mergeRange(row, colOffset, row, valueCol, concept, fmt(`${style}_title`));
+  } else if (isHeader) {
+    const f = fmt(`${style}_header`);
+    ws.write(row, colOffset, concept, f);
+    ws.write(row, valueCol, value, f);
+  } else {
+    const [cf, vf] = isHighlight
+      ? [fmt(`${style}_highlight`), fmt(`${style}_value_highlight`)]
+      : row % 2 === 1
+        ? [fmt(`${style}_row_odd`), fmt(`${style}_value_odd`)]
+        : [fmt(`${style}_row_even`), fmt(`${style}_value_even`)];
+    ws.write(row, colOffset, concept, cf);
+    if (isFormula) {
+      ws.write(row, valueCol, 0, vf);
+      writer.addLateFormula(ws, row, valueCol, value as string);
+    } else {
+      ws.write(row, valueCol, value ?? 0, vf);
+    }
+  }
 }

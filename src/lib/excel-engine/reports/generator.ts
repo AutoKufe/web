@@ -13,9 +13,12 @@ import { ALERT_COLOR, DISCARD_LEGEND } from "../excel/colors";
 import {
   type AlertRecord,
   collectExogenaNits,
+  type ConsolidadoDynamicSection,
+  type ConsolidadoPeriod,
   filterNitsWithValues,
   type VoidedGroup,
   writeGenericSheet,
+  writeConsolidadoSheet,
   writeVoidedTxnsSheet,
 } from "../excel/sheetWriters";
 import { PyDate, type SpecFormat, type SpecWorksheet } from "../excel/spec";
@@ -70,6 +73,55 @@ export function formatPeriodTitle(start: PyDate, end: PyDate, intervalType: stri
     return isComplete ? `${sm} - ${em} ${start.year}` : `${sm} - ${end.day} ${em} ${start.year}`;
   }
   return isComplete ? `${sm} ${start.year} - ${em} ${end.year}` : `${sm} ${start.year} - ${end.day} ${em} ${end.year}`;
+}
+
+/** _parse_interval. */
+export function parseInterval(intervalStr: string): { type: "months" | "weeks" | "days" | "total"; count: number } {
+  const s = intervalStr.toLowerCase().trim();
+  if (s === "total" || !s) return { type: "total", count: 0 };
+  const m = /^(\d+)_?(months?|weeks?|days?)$/.exec(s);
+  if (m) {
+    const count = parseInt(m[1], 10);
+    if (m[2].startsWith("month")) return { type: "months", count };
+    if (m[2].startsWith("week")) return { type: "weeks", count };
+    return { type: "days", count };
+  }
+  return { type: "total", count: 0 };
+}
+
+const addDays = (d: PyDate, n: number): PyDate => {
+  const t = new Date(Date.UTC(d.year, d.month - 1, d.day + n));
+  return new PyDate(t.getUTCFullYear(), t.getUTCMonth() + 1, t.getUTCDate());
+};
+const minDate = (a: PyDate, b: PyDate): PyDate => (b.ordinal() < a.ordinal() ? b : a);
+
+/** _generate_periods. */
+export function generatePeriods(start: PyDate, end: PyDate, interval: { type: string; count: number }): ConsolidadoPeriod[] {
+  if (interval.type === "total") return [{ title: null, start, end, complete: true }];
+  // Python loops forever on a zero count (the next start never advances).
+  if (interval.count < 1) throw new Error(`Consolidation interval count must be >= 1, got ${interval.count}`);
+  const periods: ConsolidadoPeriod[] = [];
+  const n = interval.count;
+  let cur = start;
+  while (cur.ordinal() <= end.ordinal()) {
+    let actualEnd: PyDate;
+    let complete: boolean;
+    if (interval.type === "months") {
+      let tm = cur.month + n - 1;
+      const ty = cur.year + Math.floor((tm - 1) / 12);
+      tm = ((tm - 1) % 12) + 1;
+      const naturalEnd = getMonthEnd(ty, tm);
+      actualEnd = minDate(naturalEnd, end);
+      complete = cur.day === 1 && actualEnd.ordinal() === naturalEnd.ordinal();
+    } else {
+      const span = interval.type === "weeks" ? n * 7 - 1 : n - 1;
+      actualEnd = minDate(addDays(cur, span), end);
+      complete = actualEnd.ordinal() - cur.ordinal() === span;
+    }
+    periods.push({ title: formatPeriodTitle(cur, actualEnd, interval.type, complete), start: cur, end: actualEnd, complete });
+    cur = addDays(actualEnd, 1);
+  }
+  return periods;
 }
 
 /** A listing row: openpyxl cell values; float cells are marked with markFloat(row, String(index)). */
@@ -424,8 +476,6 @@ export function buildSheetHeadersAndFormulas(
 // organizeExcelData; the real implementations replace these bodies.
 // ---------------------------------------------------------------------------
 
-/** Part B stub: reports/consolidado.py write_consolidado_sheet (leaves the sheet empty). */
-export function writeConsolidadoSheet(_writer: StreamingExcelWriter, _ws: SpecWorksheet, _args: Record<string, unknown>): void {}
 
 /** Part C stub: payroll sheet writer write_nomina_sheet (leaves the sheet empty). */
 export function writeNominaSheet(_writer: StreamingExcelWriter, _ws: SpecWorksheet, _data: Doc[], _sheetName: string, _rowColors: Map<string, string>): void {}
@@ -714,10 +764,19 @@ export function organizeExcelData(input: OrganizeInput): StreamingExcelWriter | 
     writeVoidedPayrollsSheet(writer, writer.addSheet("Nominas Anuladas"), groups, "Nominas Anuladas", rowColors);
   }
   if (ingresos.length || egresos.length) {
-    writeConsolidadoSheet(writer, writer.addSheet("Consolidado"), {
-      ingresos, egresos, interval: input.consolidationInterval, taxMap, ingresosHeaders, egresosHeaders,
-      start: input.start, end: input.end,
-    });
+    const ws = writer.addSheet("Consolidado");
+    const interval = parseInterval(input.consolidationInterval);
+    const periods: ConsolidadoPeriod[] = input.start && input.end
+      ? generatePeriods(input.start.date(), input.end.date(), interval)
+      : [{ title: null, start: null, end: null, complete: true }];
+    const dynamicSections: ConsolidadoDynamicSection[] = [];
+    if (ingresos.length) {
+      dynamicSections.push({
+        type: "group_by_header", group_by: "Municipio", sheet: "income", title: "Ingresos por Municipio",
+        value_column: "Total", aggregation: "sum", data: ingresos,
+      });
+    }
+    writeConsolidadoSheet(writer, ws, ingresos, egresos, ingresosHeaders, egresosHeaders, dynamicSections, periods);
   }
   if (alertRecords.length) writeAlertsSheet(writer, writer.addSheet("Alertas"), alertRecords);
 
