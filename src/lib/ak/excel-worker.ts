@@ -124,7 +124,14 @@ async function paint(request: Extract<WorkerRequest, { type: "paint" }>) {
     };
     const ExcelJS = imported.default ?? imported;
     const { paintSpec } = await import("@/lib/excel-engine/paint");
-    const buffer = await paintSpec(ExcelJS, lastSpec.spec as Parameters<typeof paintSpec>[1]);
+    const painted: ArrayBuffer | ArrayBufferView = await paintSpec(
+      ExcelJS,
+      lastSpec.spec as Parameters<typeof paintSpec>[1],
+    );
+    // ExcelJS returns a Uint8Array view in the browser; transfer an exact ArrayBuffer.
+    const buffer = ArrayBuffer.isView(painted)
+      ? (painted.buffer.slice(painted.byteOffset, painted.byteOffset + painted.byteLength) as ArrayBuffer)
+      : painted;
     post({ type: "painted", id, buffer }, [buffer]);
   } catch (error) {
     const e = error instanceof Error ? error : new Error(String(error));
