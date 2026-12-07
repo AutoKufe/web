@@ -42,6 +42,36 @@ export class ApiClient {
     this.accessToken = token;
   }
 
+  /** The session token, for requests made outside this client (a Web Worker). */
+  getAccessToken(): string | null {
+    return this.accessToken;
+  }
+
+  /** URL of a client's stored documents for a period, as the Excel engine reads them. */
+  excelDataUrl(entityCode: string, start: string, end: string): string {
+    const url = new URL(`${API_BASE}/entities/${encodeURIComponent(entityCode)}/excel-data`);
+    url.searchParams.set("start", start);
+    url.searchParams.set("end", end);
+    return url.toString();
+  }
+
+  /** Sends a front-end error to the backend's error log. Never throws. */
+  async logFrontendError(message: string, data?: Record<string, unknown>) {
+    const now = new Date().toISOString();
+    try {
+      await this.request("POST", "/frontend-logs/error", {
+        error: { level: "error", message, data, timestamp: now, context: {} },
+        context: [],
+        environment: {
+          url: typeof location !== "undefined" ? location.pathname : undefined,
+          userAgent: typeof navigator !== "undefined" ? navigator.userAgent : undefined,
+        },
+      });
+    } catch {
+      // Logging must never break the page.
+    }
+  }
+
   private async request<T>(
     method: string,
     endpoint: string,

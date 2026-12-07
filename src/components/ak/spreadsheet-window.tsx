@@ -22,60 +22,34 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties } from "react";
-import type {
-  Border as ExcelBorder,
-  Cell as ExcelCell,
-  Color as ExcelColor,
-  Fill as ExcelFill,
-} from "exceljs";
 import { createPortal } from "react-dom";
 import { useQuery } from "@tanstack/react-query";
 import * as XLSX from "xlsx";
 import { apiClient } from "@/lib/api/client";
-// Type-only: the engine itself is imported with await import(), so nothing of
-// it is downloaded until a preview window opens.
-import type { CellValue, EvalSource, GridCell, SheetGrid, TableDef } from "@/lib/ak/formula-eval";
+import type { EvalSource } from "@/lib/ak/formula-eval";
+import {
+  LETTER_ROW_PX,
+  MAX_COLS,
+  MAX_PARSE_BYTES,
+  MAX_ROWS,
+  colLetter,
+  computeFormulaValues,
+  computedKey,
+  linkHref,
+  readWorkbookStyled,
+  type Cell,
+  type ComputedCell,
+  type Sheet,
+} from "@/lib/ak/sheet-model";
 
-/** Above this the file is not parsed in the browser: it is offered as a download. */
-const MAX_PARSE_BYTES = 15 * 1024 * 1024;
-/** Rendering caps, so a 20k-row sheet does not freeze the tab. */
-const MAX_ROWS = 400;
-const MAX_COLS = 60;
-
-/** Excel's default column width (characters) and row height (points). */
-const DEFAULT_COL_WIDTH = 8.43;
-const DEFAULT_ROW_HEIGHT_PT = 15;
-/** Height of the column-letter header row, where frozen rows start sticking. */
-const LETTER_ROW_PX = 23;
-
-export interface Cell {
-  text: string;
-  formula?: string;
-  numeric: boolean;
-  /** The cell's own number format, kept for formula cells so the computed value is formatted like a literal one. */
-  numFmt?: string;
-  /** Inline style taken from the file (fill, font, alignment, borders). */
-  style?: CSSProperties;
-  colSpan?: number;
-  rowSpan?: number;
-  /** Covered by a merged range whose top-left cell renders it. */
-  covered?: boolean;
-  /** URL of the cell's hyperlink, when the file carries one a browser can open. */
-  href?: string;
-}
-
-export interface Sheet {
-  name: string;
-  rows: Cell[][];
-  cols: number;
-  truncatedRows: number;
-  truncatedCols: number;
-  /** Column widths in px; absent when the file gives no layout (SheetJS fallback). */
-  colWidths?: number[];
-  rowHeights?: number[];
-  /** Rows frozen at the top of the sheet ("Inmovilizar paneles"). */
-  frozenRows?: number;
-}
+export {
+  computeFormulaValues,
+  computedKey,
+  linkHref,
+  parseWorkbookStyled,
+  readWorkbookStyled,
+} from "@/lib/ak/sheet-model";
+export type { Cell, ComputedCell, FormulaStats, Sheet } from "@/lib/ak/sheet-model";
 
 interface Workbook {
   sheets: Sheet[];
@@ -88,781 +62,6 @@ interface Workbook {
    * does not give the engine what it needs.
    */
   evalSource?: EvalSource;
-}
-
-function colLetter(index: number): string {
-  let n = index;
-  let out = "";
-  do {
-    out = String.fromCharCode(65 + (n % 26)) + out;
-    n = Math.floor(n / 26) - 1;
-  } while (n >= 0);
-  return out;
-}
-
-// ---------------------------------------------------------------------------
-// Colours
-// ---------------------------------------------------------------------------
-
-/** Default Office theme, in the order SpreadsheetML theme indexes use. */
-const THEME_COLORS = [
-  "FFFFFF", "000000", "E7E6E6", "44546A", "4472C4",
-  "ED7D31", "A5A5A5", "FFC000", "5B9BD5", "70AD47",
-];
-
-/** Legacy indexed palette (indexes 8-63; 0-7 repeat 8-15). */
-const INDEXED_COLORS = [
-  "000000", "FFFFFF", "FF0000", "00FF00", "0000FF", "FFFF00", "FF00FF", "00FFFF",
-  "800000", "008000", "000080", "808000", "800080", "008080", "C0C0C0", "808080",
-  "9999FF", "993366", "FFFFCC", "CCFFFF", "660066", "FF8080", "0066CC", "CCCCFF",
-  "000080", "FF00FF", "FFFF00", "00FFFF", "800080", "800000", "008080", "0000FF",
-  "00CCFF", "CCFFFF", "CCFFCC", "FFFF99", "99CCFF", "FF99CC", "CC99FF", "FFCC99",
-  "3366FF", "33CCCC", "99CC00", "FFCC00", "FF9900", "FF6600", "666699", "969696",
-  "003366", "339966", "003300", "333300", "993300", "993366", "333399", "333333",
-];
-
-function applyTint(hex: string, tint: number): string {
-  const r = parseInt(hex.slice(0, 2), 16) / 255;
-  const g = parseInt(hex.slice(2, 4), 16) / 255;
-  const b = parseInt(hex.slice(4, 6), 16) / 255;
-  const max = Math.max(r, g, b);
-  const min = Math.min(r, g, b);
-  let h = 0;
-  let s = 0;
-  let l = (max + min) / 2;
-  if (max !== min) {
-    const d = max - min;
-    s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
-    h =
-      max === r ? (g - b) / d + (g < b ? 6 : 0) : max === g ? (b - r) / d + 2 : (r - g) / d + 4;
-    h /= 6;
-  }
-  l = tint < 0 ? l * (1 + tint) : l * (1 - tint) + tint;
-  const hue = (p: number, q: number, t: number) => {
-    const u = t < 0 ? t + 1 : t > 1 ? t - 1 : t;
-    if (u < 1 / 6) return p + (q - p) * 6 * u;
-    if (u < 1 / 2) return q;
-    if (u < 2 / 3) return p + (q - p) * (2 / 3 - u) * 6;
-    return p;
-  };
-  let rr = l;
-  let gg = l;
-  let bb = l;
-  if (s !== 0) {
-    const q = l < 0.5 ? l * (1 + s) : l + s - l * s;
-    const p = 2 * l - q;
-    rr = hue(p, q, h + 1 / 3);
-    gg = hue(p, q, h);
-    bb = hue(p, q, h - 1 / 3);
-  }
-  const to = (v: number) => Math.round(v * 255).toString(16).padStart(2, "0");
-  return `${to(rr)}${to(gg)}${to(bb)}`;
-}
-
-/**
- * CSS colour of an ExcelJS colour. The alpha byte is ignored: some writers
- * store "00RRGGBB" for opaque colours and Excel itself ignores it.
- */
-function cssColor(color: Partial<ExcelColor> | undefined): string | undefined {
-  if (!color) return undefined;
-  const c = color as { argb?: string; theme?: number; tint?: number; indexed?: number };
-  let hex: string | undefined;
-  if (typeof c.argb === "string" && c.argb.length >= 6) {
-    hex = c.argb.slice(-6);
-  } else if (typeof c.theme === "number") {
-    hex = THEME_COLORS[c.theme];
-  } else if (typeof c.indexed === "number") {
-    hex = INDEXED_COLORS[c.indexed < 8 ? c.indexed : c.indexed - 8];
-  }
-  if (!hex) return undefined;
-  if (typeof c.tint === "number" && c.tint !== 0) hex = applyTint(hex, c.tint);
-  return `#${hex}`;
-}
-
-// ---------------------------------------------------------------------------
-// Number formats (rendered the way Excel shows them in Colombia: "." for
-// thousands, "," for decimals)
-// ---------------------------------------------------------------------------
-
-const FORMAT_COLORS: Record<string, string> = {
-  black: "#000000",
-  red: "#FF0000",
-  green: "#008000",
-  blue: "#0000FF",
-  yellow: "#FFFF00",
-  magenta: "#FF00FF",
-  cyan: "#00FFFF",
-  white: "#FFFFFF",
-};
-
-function splitSections(fmt: string): string[] {
-  const out: string[] = [];
-  let cur = "";
-  let quoted = false;
-  for (let i = 0; i < fmt.length; i++) {
-    const ch = fmt[i];
-    if (ch === '"') quoted = !quoted;
-    if (ch === "\\" && i + 1 < fmt.length) {
-      cur += ch + fmt[++i];
-      continue;
-    }
-    if (ch === ";" && !quoted) {
-      out.push(cur);
-      cur = "";
-      continue;
-    }
-    cur += ch;
-  }
-  out.push(cur);
-  return out;
-}
-
-function groupThousands(intPart: string): string {
-  return intPart.replace(/\B(?=(\d{3})+(?!\d))/g, ".");
-}
-
-/** Excel "General": up to 10 significant decimals, decimal comma. */
-function formatGeneral(value: number): string {
-  if (!Number.isFinite(value)) return String(value);
-  if (Number.isInteger(value) && Math.abs(value) < 1e11) return String(value);
-  const abs = Math.abs(value);
-  if (abs !== 0 && (abs >= 1e11 || abs < 1e-9)) {
-    return value.toExponential(5).replace(".", ",").replace(/e\+?/, "E+").replace("E+-", "E-");
-  }
-  return String(parseFloat(value.toPrecision(10))).replace(".", ",");
-}
-
-function isDateFormat(section: string): boolean {
-  const bare = section.replace(/"[^"]*"/g, "").replace(/\[[^\]]*\]/g, "").replace(/\\./g, "");
-  return /[dyhs]/i.test(bare) || (/m/i.test(bare) && !/[0#?]/.test(bare));
-}
-
-function formatDate(date: Date, section: string): string {
-  const pad = (n: number, w = 2) => String(n).padStart(w, "0");
-  const bare = section.replace(/\[[^\]]*\]/g, "");
-  let out = "";
-  let prevWasHour = false;
-  const re = /"([^"]*)"|\\(.)|(yyyy|yy|dd|d|mmmm|mmm|mm|m|hh|h|ss|s|AM\/PM)|(.)/gi;
-  const months = ["ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic"];
-  let m: RegExpExecArray | null;
-  while ((m = re.exec(bare))) {
-    if (m[1] !== undefined) {
-      out += m[1];
-      continue;
-    }
-    if (m[2] !== undefined) {
-      out += m[2];
-      continue;
-    }
-    const tok = m[3]?.toLowerCase();
-    if (!tok) {
-      out += m[4];
-      continue;
-    }
-    const rest = bare.slice(re.lastIndex);
-    const minutes = (tok === "mm" || tok === "m") && (prevWasHour || /^[^a-z]*s/i.test(rest));
-    switch (tok) {
-      case "yyyy": out += date.getUTCFullYear(); break;
-      case "yy": out += pad(date.getUTCFullYear() % 100); break;
-      case "dd": out += pad(date.getUTCDate()); break;
-      case "d": out += date.getUTCDate(); break;
-      case "mmmm":
-      case "mmm": out += months[date.getUTCMonth()]; break;
-      case "mm": out += minutes ? pad(date.getUTCMinutes()) : pad(date.getUTCMonth() + 1); break;
-      case "m": out += minutes ? date.getUTCMinutes() : date.getUTCMonth() + 1; break;
-      case "hh": out += pad(date.getUTCHours()); break;
-      case "h": out += date.getUTCHours(); break;
-      case "ss": out += pad(date.getUTCSeconds()); break;
-      case "s": out += date.getUTCSeconds(); break;
-      case "am/pm": out += date.getUTCHours() < 12 ? "a. m." : "p. m."; break;
-    }
-    prevWasHour = tok === "hh" || tok === "h";
-  }
-  return out;
-}
-
-/** Literal text of a format section: quotes, escapes, padding and fill removed. */
-function literalize(text: string): string {
-  return text
-    .replace(/"([^"]*)"/g, "$1")
-    .replace(/\\(.)/g, "$1")
-    .replace(/_./g, " ")
-    .replace(/\*./g, "");
-}
-
-function formatNumber(value: number, fmt: string | undefined): { text: string; color?: string } {
-  if (!fmt || /^general$/i.test(fmt.trim())) return { text: formatGeneral(value) };
-  const sections = splitSections(fmt);
-  let section = sections[0];
-  let autoMinus = value < 0;
-  if (value < 0 && sections.length >= 2) {
-    section = sections[1];
-    autoMinus = false;
-  } else if (value === 0 && sections.length >= 3) {
-    section = sections[2];
-  }
-  if (section.trim() === "") return { text: "" };
-  if (/^@$/.test(section.trim())) return { text: formatGeneral(value) };
-
-  let color: string | undefined;
-  section = section.replace(/\[([A-Za-z]+)\]/g, (_, name: string) => {
-    color = FORMAT_COLORS[name.toLowerCase()] ?? color;
-    return "";
-  });
-  // [$€-x] / [$-240A]: currency symbol or locale tag.
-  section = section.replace(/\[\$([^\]-]*)(?:-[^\]]*)?\]/g, (_, sym: string) => (sym ? `"${sym}"` : ""));
-  section = section.replace(/\[[^\]]*\]/g, "");
-
-  const abs = Math.abs(value);
-  const pct = /%/.test(section.replace(/"[^"]*"/g, ""));
-  const scaled = pct ? abs * 100 : abs;
-
-  // Locate the numeric placeholder run outside quotes.
-  const match = /[0#?][0#?,.]*|\.[0#?]+/.exec(section.replace(/"[^"]*"/g, (q) => " ".repeat(q.length)));
-  if (!match) return { text: (autoMinus ? "-" : "") + literalize(section), color };
-  const pattern = match[0];
-  const dot = pattern.indexOf(".");
-  const intPattern = dot >= 0 ? pattern.slice(0, dot) : pattern;
-  const decPattern = dot >= 0 ? pattern.slice(dot + 1).replace(/[^0#?]/g, "") : "";
-  const minDecimals = (decPattern.match(/0/g) || []).length;
-  const maxDecimals = decPattern.length;
-  const grouped = intPattern.includes(",");
-  const minInt = (intPattern.match(/0/g) || []).length;
-
-  let fixed = scaled.toFixed(maxDecimals);
-  if (maxDecimals > minDecimals) {
-    const [i, d = ""] = fixed.split(".");
-    let dd = d;
-    while (dd.length > minDecimals && dd.endsWith("0")) dd = dd.slice(0, -1);
-    fixed = dd ? `${i}.${dd}` : i;
-  }
-  const [rawInt, decDigits = ""] = fixed.split(".");
-  let intDigits = rawInt;
-  if (intDigits === "0" && minInt === 0) intDigits = "";
-  intDigits = intDigits.padStart(minInt, "0");
-  if (grouped) intDigits = groupThousands(intDigits);
-  const number = decDigits ? `${intDigits},${decDigits}` : intDigits;
-
-  const before = literalize(section.slice(0, match.index));
-  const after = literalize(section.slice(match.index + pattern.length));
-  return { text: `${autoMinus ? "-" : ""}${before}${number}${after}`, color };
-}
-
-function formatValue(value: unknown, fmt: string | undefined): { text: string; color?: string; numeric: boolean } {
-  if (value === null || value === undefined) return { text: "", numeric: false };
-  if (typeof value === "number") {
-    if (fmt && isDateFormat(splitSections(fmt)[0])) {
-      // Excel serial date (1900 system).
-      const date = new Date(Math.round((value - 25569) * 86400 * 1000));
-      return { text: formatDate(date, splitSections(fmt)[0]), numeric: true };
-    }
-    return { ...formatNumber(value, fmt), numeric: true };
-  }
-  if (value instanceof Date) {
-    const section = fmt && isDateFormat(splitSections(fmt)[0]) ? splitSections(fmt)[0] : "dd/mm/yyyy";
-    return { text: formatDate(value, section), numeric: true };
-  }
-  if (typeof value === "boolean") return { text: value ? "VERDADERO" : "FALSO", numeric: false };
-  if (typeof value === "string") return { text: value, numeric: false };
-  if (typeof value === "object") {
-    const v = value as {
-      richText?: { text: string }[];
-      text?: unknown;
-      error?: string;
-    };
-    if (Array.isArray(v.richText)) return { text: v.richText.map((t) => t.text).join(""), numeric: false };
-    if (v.error) return { text: v.error, numeric: false };
-    if (v.text !== undefined) return formatValue(v.text, fmt);
-  }
-  return { text: String(value), numeric: false };
-}
-
-// ---------------------------------------------------------------------------
-// Hyperlinks
-// ---------------------------------------------------------------------------
-
-/**
- * The URL a cell's hyperlink should open from the preview, or undefined when
- * the cell carries no hyperlink or carries one the browser must not follow.
- *
- * Core points the document column at the PDF of each document
- * (`{app_url}/pdf/{file_id}`), so those cells become links. Only absolute
- * http(s) URLs and root-relative app paths qualify: a `file://` target or a
- * relative path (reports whose PDFs lived on the machine that made them)
- * resolves to nothing from a browser, and an in-workbook target (`#'Hoja'!A1`)
- * is not a page, so both stay plain text.
- */
-export function linkHref(raw: unknown): string | undefined {
-  if (typeof raw !== "string") return undefined;
-  const url = raw.trim();
-  if (/^https?:\/\/[^/]/i.test(url)) return url;
-  if (/^\/[^/]/.test(url)) return url;
-  return undefined;
-}
-
-// ---------------------------------------------------------------------------
-// Cell styles
-// ---------------------------------------------------------------------------
-
-function borderCss(edge: Partial<ExcelBorder> | undefined): string | undefined {
-  if (!edge || !edge.style) return undefined;
-  const color = cssColor(edge.color) ?? "#000000";
-  switch (edge.style) {
-    case "medium":
-    case "mediumDashed":
-    case "mediumDashDot":
-    case "mediumDashDotDot":
-      return `2px ${edge.style === "medium" ? "solid" : "dashed"} ${color}`;
-    case "thick":
-      return `3px solid ${color}`;
-    case "double":
-      return `3px double ${color}`;
-    case "dotted":
-    case "hair":
-      return `1px dotted ${color}`;
-    case "dashed":
-    case "dashDot":
-    case "dashDotDot":
-    case "slantDashDot":
-      return `1px dashed ${color}`;
-    default:
-      return `1px solid ${color}`;
-  }
-}
-
-function fillCss(fill: ExcelFill | undefined): string | undefined {
-  if (!fill) return undefined;
-  if (fill.type === "pattern") {
-    if (!fill.pattern || fill.pattern === "none") return undefined;
-    return cssColor(fill.fgColor) ?? cssColor(fill.bgColor);
-  }
-  if (fill.type === "gradient") return cssColor(fill.stops?.[0]?.color);
-  return undefined;
-}
-
-function cellStyle(
-  cell: ExcelCell,
-  numeric: boolean,
-  formatColor: string | undefined,
-  rightEdge: Partial<ExcelBorder> | undefined,
-  bottomEdge: Partial<ExcelBorder> | undefined,
-): CSSProperties {
-  const style: CSSProperties = {};
-  const background = fillCss(cell.fill);
-  if (background) style.background = background;
-
-  const font = cell.font;
-  if (font) {
-    if (font.bold) style.fontWeight = 700;
-    if (font.italic) style.fontStyle = "italic";
-    const deco = [font.underline ? "underline" : "", font.strike ? "line-through" : ""].filter(Boolean);
-    if (deco.length) style.textDecoration = deco.join(" ");
-    if (font.size && font.size !== 11) style.fontSize = `${font.size}pt`;
-    const color = cssColor(font.color);
-    if (color) style.color = color;
-  }
-  if (formatColor) style.color = formatColor;
-
-  const align = cell.alignment;
-  const horizontal = align?.horizontal;
-  if (horizontal === "center" || horizontal === "centerContinuous") style.textAlign = "center";
-  else if (horizontal === "right") style.textAlign = "right";
-  else if (horizontal === "left" || horizontal === "fill") style.textAlign = "left";
-  else if (horizontal === "justify" || horizontal === "distributed") style.textAlign = "justify";
-  else if (numeric) style.textAlign = "right";
-  const vertical = align?.vertical;
-  style.verticalAlign =
-    vertical === "top" ? "top" : vertical === "middle" ? "middle" : "bottom";
-  if (align?.wrapText) style.whiteSpace = "normal";
-  if (align?.indent) style.paddingLeft = 7 + align.indent * 9;
-
-  const right = borderCss(rightEdge);
-  if (right) style.borderRight = right;
-  const bottom = borderCss(bottomEdge);
-  if (bottom) style.borderBottom = bottom;
-  return style;
-}
-
-// ---------------------------------------------------------------------------
-// Workbook parsing
-// ---------------------------------------------------------------------------
-
-type ExcelJSModule = typeof import("exceljs");
-
-let excelJsPatched = false;
-
-/**
- * Some writers (Core's report included) point a sheet at its table with an
- * absolute part name ("/xl/tables/table1.xml"); ExcelJS only resolves the
- * relative form ("../tables/table1.xml") and throws while loading. Both
- * forms are valid OOXML, so the relationship targets are normalised before
- * ExcelJS links the parts together.
- */
-function patchExcelJs(ExcelJS: ExcelJSModule) {
-  if (excelJsPatched) return;
-  excelJsPatched = true;
-  const proto = Object.getPrototypeOf(new ExcelJS.Workbook().xlsx) as {
-    reconcile?: (model: { worksheetRels?: Record<string, { Target?: string }[]> }, options: unknown) => unknown;
-  };
-  const original = proto.reconcile;
-  if (typeof original !== "function") return;
-  proto.reconcile = function (model, options) {
-    for (const rels of Object.values(model.worksheetRels || {})) {
-      for (const rel of rels || []) {
-        if (typeof rel.Target === "string" && rel.Target.startsWith("/xl/")) {
-          rel.Target = `../${rel.Target.slice(4)}`;
-        }
-      }
-    }
-    return original.call(this, model, options);
-  };
-}
-
-/** Excel column width (characters of Calibri 11) to px. */
-function colWidthPx(width: number | undefined): number {
-  return Math.round((width ?? DEFAULT_COL_WIDTH) * 7 + 5);
-}
-
-// ---------------------------------------------------------------------------
-// Formula evaluation: the data the engine runs over
-// ---------------------------------------------------------------------------
-
-/** ExcelJS's table model, as a worksheet exposes it. */
-interface ExcelTableModel {
-  name?: string;
-  displayName?: string;
-  tableRef?: string;
-  ref?: string;
-  headerRow?: boolean;
-  totalsRow?: boolean;
-  columns?: { name?: string }[];
-}
-
-/** "A2:U34" to 0-based corners. */
-function parseRangeRef(ref: string): { r1: number; c1: number; r2: number; c2: number } | undefined {
-  const m = /^\$?([A-Za-z]{1,3})\$?([0-9]+):\$?([A-Za-z]{1,3})\$?([0-9]+)$/.exec(ref.trim());
-  if (!m) return undefined;
-  const col = (letters: string) => {
-    let n = 0;
-    for (const ch of letters.toUpperCase()) n = n * 26 + (ch.charCodeAt(0) - 64);
-    return n - 1;
-  };
-  return {
-    r1: Number(m[2]) - 1,
-    c1: col(m[1]),
-    r2: Number(m[4]) - 1,
-    c2: col(m[3]),
-  };
-}
-
-/**
- * The value of a cell as the evaluator sees it: dates become Excel serials
- * (what the formulas' DATE() comparisons are against) and everything the
- * engine cannot treat as a value becomes blank.
- */
-function gridValue(value: unknown, dateToSerial: (d: Date) => number): CellValue | { error: string } {
-  if (value === null || value === undefined) return null;
-  if (typeof value === "number" || typeof value === "string" || typeof value === "boolean") return value;
-  if (value instanceof Date) return dateToSerial(value);
-  const v = value as { richText?: { text: string }[]; text?: unknown; error?: string; result?: unknown };
-  if (typeof v.error === "string") return { error: v.error };
-  if (Array.isArray(v.richText)) return v.richText.map((t) => t.text).join("");
-  if (v.text !== undefined) return gridValue(v.text, dateToSerial);
-  return null;
-}
-
-/**
- * Every sheet's data in full -- not the 400-row/60-column view -- plus the
- * workbook's tables, so a total over a sheet sees every row it sums.
- */
-function buildEvalSource(
-  wb: InstanceType<ExcelJSModule["Workbook"]>,
-  ValueType: ExcelJSModule["ValueType"],
-  dateToSerial: (d: Date) => number,
-): EvalSource {
-  const sheets: SheetGrid[] = [];
-  const tables: TableDef[] = [];
-
-  for (const ws of wb.worksheets) {
-    const rows: (GridCell | undefined)[][] = [];
-    const nRows = ws.rowCount;
-    const nCols = ws.columnCount;
-    for (let r = 1; r <= nRows; r++) {
-      const row = ws.findRow(r);
-      if (!row) {
-        rows.push([]);
-        continue;
-      }
-      const out: (GridCell | undefined)[] = [];
-      for (let c = 1; c <= nCols; c++) {
-        const cell = row.findCell(c);
-        // A cell covered by a merge holds no value of its own in Excel.
-        if (!cell || cell.type === ValueType.Merge) {
-          out.push(undefined);
-          continue;
-        }
-        if (cell.type === ValueType.Formula) {
-          const value = gridValue(cell.result, dateToSerial);
-          const formula = typeof cell.formula === "string" ? cell.formula : undefined;
-          out.push(
-            typeof value === "object" && value !== null
-              ? { value: null, error: value.error, formula }
-              : { value, formula },
-          );
-          continue;
-        }
-        const value = gridValue(cell.value, dateToSerial);
-        if (typeof value === "object" && value !== null) {
-          out.push({ value: null, error: value.error });
-          continue;
-        }
-        out.push(value === null ? undefined : { value });
-      }
-      rows.push(out);
-    }
-    sheets.push({ name: ws.name, cells: rows });
-
-    const wsTables = (ws as unknown as { tables?: Record<string, { table?: ExcelTableModel } | ExcelTableModel> })
-      .tables;
-    for (const entry of Object.values(wsTables || {})) {
-      const model = ((entry as { table?: ExcelTableModel }).table ?? entry) as ExcelTableModel;
-      const ref = model.tableRef ?? model.ref;
-      const name = model.name ?? model.displayName;
-      const headers = (model.columns || []).map((c) => c.name ?? "");
-      if (!ref || !name || headers.length === 0) continue;
-      const corners = parseRangeRef(ref);
-      if (!corners) continue;
-      tables.push({
-        name,
-        sheet: ws.name,
-        headers,
-        headerRow: model.headerRow ? corners.r1 : undefined,
-        firstDataRow: model.headerRow ? corners.r1 + 1 : corners.r1,
-        lastDataRow: model.totalsRow ? corners.r2 - 1 : corners.r2,
-        totalsRow: model.totalsRow ? corners.r2 : undefined,
-        firstCol: corners.c1,
-      });
-    }
-  }
-
-  return { sheets, tables };
-}
-
-/** The value a computed formula cell shows, formatted like a literal number. */
-export interface ComputedCell {
-  text: string;
-  color?: string;
-  numeric: boolean;
-}
-
-/** How many formula cells of a sheet got a value, and how many stayed as text. */
-export interface FormulaStats {
-  sheet: string;
-  computed: number;
-  text: number;
-}
-
-export function computedKey(sheet: string, row: number, col: number): string {
-  return `${sheet}\u0000${row}:${col}`;
-}
-
-/**
- * The value of every formula cell the preview shows, computed in the browser
- * over the workbook's full data.
- *
- * The engine is imported here, so it is downloaded with the preview and not
- * with the page. A cell the engine cannot compute is simply absent from the
- * result and keeps showing its formula: never a wrong number.
- */
-export async function computeFormulaValues(
-  sheets: Sheet[],
-  source: EvalSource,
-): Promise<{ values: Map<string, ComputedCell>; stats: FormulaStats[] }> {
-  const { createEvaluator } = await import("@/lib/ak/formula-eval");
-  const evaluator = createEvaluator(source);
-  const values = new Map<string, ComputedCell>();
-  const stats: FormulaStats[] = [];
-  const reasons = new Map<string, number>();
-
-  for (const sheet of sheets) {
-    let computed = 0;
-    let text = 0;
-    for (let r = 0; r < sheet.rows.length; r++) {
-      const row = sheet.rows[r];
-      for (let c = 0; c < row.length; c++) {
-        const cell = row[c];
-        if (!cell.formula) continue;
-        const value = evaluator.evaluate(sheet.name, r, c);
-        if (value === undefined) {
-          text++;
-          const reason = evaluator.lastReason() ?? "unknown";
-          reasons.set(reason, (reasons.get(reason) ?? 0) + 1);
-          continue;
-        }
-        const formatted = formatValue(value, cell.numFmt);
-        values.set(computedKey(sheet.name, r, c), formatted);
-        computed++;
-      }
-    }
-    if (computed || text) stats.push({ sheet: sheet.name, computed, text });
-  }
-
-  if (stats.length) {
-    console.debug(
-      "preview formulas:",
-      stats.map((s) => `${s.sheet} ${s.computed}/${s.computed + s.text}`).join(", "),
-    );
-  }
-  for (const [reason, count] of [...reasons].sort((a, b) => b[1] - a[1]).slice(0, 5)) {
-    console.debug(`preview formulas left as text (${count}x): ${reason}`);
-  }
-  return { values, stats };
-}
-
-// ---------------------------------------------------------------------------
-// Workbook parsing
-// ---------------------------------------------------------------------------
-
-export async function parseWorkbookStyled(buffer: ArrayBuffer): Promise<Sheet[]> {
-  return (await readWorkbookStyled(buffer)).sheets;
-}
-
-export async function readWorkbookStyled(
-  buffer: ArrayBuffer,
-): Promise<{ sheets: Sheet[]; evalSource: EvalSource }> {
-  const imported = (await import("exceljs")) as ExcelJSModule & { default?: ExcelJSModule };
-  const ExcelJS = (imported.default ?? imported) as ExcelJSModule;
-  patchExcelJs(ExcelJS);
-  const wb = new ExcelJS.Workbook();
-  await wb.xlsx.load(buffer);
-  const { ValueType } = ExcelJS;
-  const { dateToSerial } = await import("@/lib/ak/formula-eval");
-
-  const sheets = wb.worksheets
-    .filter((ws) => ws.state !== "hidden" && ws.state !== "veryHidden")
-    .map((ws): Sheet => {
-      const totalRows = ws.rowCount;
-      const totalCols = ws.columnCount;
-      if (totalRows === 0 || totalCols === 0) {
-        return { name: ws.name, rows: [], cols: 0, truncatedRows: 0, truncatedCols: 0 };
-      }
-      const nRows = Math.min(totalRows, MAX_ROWS);
-      const nCols = Math.min(totalCols, MAX_COLS);
-      const get = (r: number, c: number) => ws.findRow(r + 1)?.findCell(c + 1);
-
-      // Merged ranges, found through the cells they cover.
-      const spans = new Map<string, { r: number; c: number; bottom: number; right: number }>();
-      for (let r = 0; r < nRows; r++) {
-        const row = ws.findRow(r + 1);
-        if (!row) continue;
-        for (let c = 0; c < nCols; c++) {
-          const cell = row.findCell(c + 1);
-          if (!cell || cell.type !== ValueType.Merge) continue;
-          const master = cell.master;
-          const key = master.address;
-          const mr = Number(master.row) - 1;
-          const mc = Number(master.col) - 1;
-          const span = spans.get(key) ?? { r: mr, c: mc, bottom: mr, right: mc };
-          span.bottom = Math.max(span.bottom, r);
-          span.right = Math.max(span.right, c);
-          spans.set(key, span);
-        }
-      }
-      const covered = new Set<string>();
-      const spanAt = new Map<string, { rowSpan: number; colSpan: number; bottom: number; right: number }>();
-      for (const s of spans.values()) {
-        spanAt.set(`${s.r}:${s.c}`, {
-          rowSpan: s.bottom - s.r + 1,
-          colSpan: s.right - s.c + 1,
-          bottom: s.bottom,
-          right: s.right,
-        });
-        for (let r = s.r; r <= s.bottom; r++) {
-          for (let c = s.c; c <= s.right; c++) {
-            if (r !== s.r || c !== s.c) covered.add(`${r}:${c}`);
-          }
-        }
-      }
-
-      const rows: Cell[][] = [];
-      for (let r = 0; r < nRows; r++) {
-        const out: Cell[] = [];
-        for (let c = 0; c < nCols; c++) {
-          if (covered.has(`${r}:${c}`)) {
-            out.push({ text: "", numeric: false, covered: true });
-            continue;
-          }
-          const cell = get(r, c);
-          const span = spanAt.get(`${r}:${c}`);
-          // Excel draws the shared edge with either neighbour's border.
-          const lastRow = span ? span.bottom : r;
-          const lastCol = span ? span.right : c;
-          const rightEdge =
-            get(r, lastCol)?.border?.right?.style
-              ? get(r, lastCol)?.border?.right
-              : get(r, lastCol + 1)?.border?.left;
-          const bottomEdge =
-            get(lastRow, c)?.border?.bottom?.style
-              ? get(lastRow, c)?.border?.bottom
-              : get(lastRow + 1, c)?.border?.top;
-
-          if (!cell) {
-            const style: CSSProperties = {};
-            const right = borderCss(rightEdge);
-            const bottom = borderCss(bottomEdge);
-            if (right) style.borderRight = right;
-            if (bottom) style.borderBottom = bottom;
-            out.push({ text: "", numeric: false, style });
-            continue;
-          }
-
-          let formula: string | undefined;
-          let shown: unknown = cell.value;
-          if (cell.type === ValueType.Formula) {
-            formula = `=${cell.formula}`;
-            shown = cell.result;
-          }
-          const { text, color, numeric } = formatValue(shown, cell.numFmt);
-          out.push({
-            text,
-            formula,
-            numeric,
-            numFmt: formula ? cell.numFmt : undefined,
-            href: linkHref(cell.hyperlink),
-            style: cellStyle(cell, numeric, color, rightEdge, bottomEdge),
-            rowSpan: span && span.rowSpan > 1 ? span.rowSpan : undefined,
-            colSpan: span && span.colSpan > 1 ? span.colSpan : undefined,
-          });
-        }
-        rows.push(out);
-      }
-
-      const colWidths = Array.from({ length: nCols }, (_, c) => {
-        const col = ws.getColumn(c + 1);
-        return col.hidden ? 0 : colWidthPx(col.width ?? ws.properties.defaultColWidth);
-      });
-      const defaultRowPt = ws.properties.defaultRowHeight || DEFAULT_ROW_HEIGHT_PT;
-      const rowHeights = Array.from({ length: nRows }, (_, r) => {
-        const h = ws.findRow(r + 1)?.height;
-        return Math.round(((h && h > 0 ? h : defaultRowPt) * 4) / 3);
-      });
-      const view = ws.views?.[0] as { state?: string; ySplit?: number } | undefined;
-      const frozenRows =
-        view?.state === "frozen" && view.ySplit ? Math.min(Math.floor(view.ySplit), nRows) : 0;
-
-      return {
-        name: ws.name,
-        rows,
-        cols: nCols,
-        truncatedRows: Math.max(0, totalRows - MAX_ROWS),
-        truncatedCols: Math.max(0, totalCols - MAX_COLS),
-        colWidths,
-        rowHeights,
-        frozenRows,
-      };
-    });
-
-  return { sheets, evalSource: buildEvalSource(wb, ValueType, dateToSerial) };
 }
 
 /** SheetJS reading: values and formulas only. Used when ExcelJS cannot read the file. */
@@ -1041,6 +240,56 @@ export function CellContent({
   );
 }
 
+const OVERSCAN_PX = 600;
+
+/**
+ * The rows the grid renders: the frozen rows plus those near the viewport,
+ * with the height of the rows left out above and below. A merged range that
+ * crosses the window's edge is rendered whole, so its master cell is there.
+ */
+function rowSpans(sheet: Sheet): [number, number][] {
+  const spans: [number, number][] = [];
+  sheet.rows.forEach((row, r) => {
+    for (const cell of row) {
+      if (cell.rowSpan && cell.rowSpan > 1) spans.push([r, r + cell.rowSpan - 1]);
+    }
+  });
+  return spans;
+}
+
+function visibleRows(
+  sheet: Sheet,
+  spans: [number, number][],
+  frozen: number,
+  scrollTop: number,
+  viewHeight: number,
+) {
+  const n = sheet.rows.length;
+  const height = (r: number) => sheet.rowHeights?.[r] ?? 20;
+  const top = Math.max(0, scrollTop - OVERSCAN_PX);
+  const bottom = scrollTop + viewHeight + OVERSCAN_PX;
+
+  let y = 0;
+  for (let r = 0; r < frozen; r++) y += height(r);
+  let from = frozen;
+  while (from < n && y + height(from) < top) y += height(from++);
+  let to = from;
+  let end = y;
+  while (to < n && end < bottom) end += height(to++);
+
+  // Widen the window to whole merged ranges.
+  for (const [r, last] of spans) {
+    if (r < from && last >= from && r >= frozen) from = r;
+    if (r < to && last >= to) to = last + 1;
+  }
+
+  let padTop = 0;
+  for (let r = frozen; r < from; r++) padTop += height(r);
+  let padBottom = 0;
+  for (let r = to; r < n; r++) padBottom += height(r);
+  return { from, to, padTop, padBottom };
+}
+
 /**
  * One sheet as a grid: the column letters, the row numbers, the file's own
  * widths, heights, frozen rows and merged cells.
@@ -1060,7 +309,7 @@ export function SheetGridTable({
   computed?: Map<string, ComputedCell>;
   selected?: { r: number; c: number } | null;
   onSelect?: (at: { r: number; c: number }) => void;
-  gridRef?: React.Ref<HTMLDivElement>;
+  gridRef?: React.RefObject<HTMLDivElement | null>;
 }) {
   const widths = sheet.colWidths;
   const tableWidth = widths ? widths.reduce((a, b) => a + b, 0) + 38 : undefined;
@@ -1070,8 +319,107 @@ export function SheetGridTable({
     frozenTop.push(top);
     top += sheet.rowHeights?.[r] ?? 20;
   }
+
+  const [viewport, setViewport] = useState({ top: 0, height: 900 });
+  const ownRef = useRef<HTMLDivElement | null>(null);
+  const scrollerRef = gridRef ?? ownRef;
+  const frame = useRef(0);
+  const onScroll = (event: React.UIEvent<HTMLDivElement>) => {
+    const node = event.currentTarget;
+    if (frame.current) return;
+    frame.current = requestAnimationFrame(() => {
+      frame.current = 0;
+      setViewport({ top: node.scrollTop, height: node.clientHeight || 900 });
+    });
+  };
+  // The grid's height changes with the full-screen view; observing it also
+  // gives the first measurement.
+  useEffect(() => {
+    const node = scrollerRef.current;
+    if (!node || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() =>
+      setViewport({ top: node.scrollTop, height: node.clientHeight || 900 }),
+    );
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [scrollerRef]);
+  useEffect(() => () => cancelAnimationFrame(frame.current), []);
+
+  const spans = useMemo(() => rowSpans(sheet), [sheet]);
+  const { from, to, padTop, padBottom } = useMemo(
+    () => visibleRows(sheet, spans, frozen, viewport.top, viewport.height),
+    [sheet, spans, frozen, viewport.top, viewport.height],
+  );
+
+  const renderRow = (row: Cell[], r: number) => {
+    const sticky: CSSProperties | undefined =
+      r < frozen ? { position: "sticky", top: frozenTop[r], zIndex: 2 } : undefined;
+    return (
+      <tr key={r} style={sheet.rowHeights ? { height: sheet.rowHeights[r] } : undefined}>
+        <td className="rn" style={sticky ? { ...sticky, zIndex: 3, left: 0 } : undefined}>
+          {r + 1}
+        </td>
+        {row.map((cell, c) => {
+          if (cell.covered) return null;
+          const value =
+            cell.formula && !cell.text
+              ? computed?.get(computedKey(sheet.name, r, c))
+              : undefined;
+          // A computed number takes the colour its format asks for
+          // ("[Red]" on negatives) and the right alignment a literal
+          // number gets, which the empty cell could not be given.
+          const valueStyle: CSSProperties | undefined = value
+            ? {
+                ...(value.color ? { color: value.color } : null),
+                ...(value.numeric && !cell.style?.textAlign
+                  ? { textAlign: "right" as const }
+                  : null),
+              }
+            : undefined;
+          return (
+            <td
+              key={c}
+              rowSpan={cell.rowSpan}
+              colSpan={cell.colSpan}
+              className={[
+                cell.numeric || value?.numeric ? "n" : "",
+                !cell.text && cell.formula && !value ? "fm" : "",
+                selected && selected.r === r && selected.c === c ? "sel" : "",
+              ]
+                .filter(Boolean)
+                .join(" ")}
+              style={
+                widths
+                  ? {
+                      height: "auto",
+                      maxWidth: "none",
+                      textOverflow: "clip",
+                      ...(sticky ? { ...sticky, background: "#fff" } : null),
+                      ...cell.style,
+                      ...valueStyle,
+                    }
+                  : valueStyle
+              }
+              onClick={() => onSelect?.({ r, c })}
+              title={cell.formula || cell.text}
+            >
+              <CellContent cell={cell} unclipped={!!widths} computed={value} />
+            </td>
+          );
+        })}
+      </tr>
+    );
+  };
+
+  const spacer = (key: string, height: number) =>
+    height > 0 ? (
+      <tr key={key} aria-hidden style={{ height }}>
+        <td colSpan={sheet.cols + 1} style={{ padding: 0, border: 0, height }} />
+      </tr>
+    ) : null;
+
   return (
-    <div className="grid" ref={gridRef}>
+    <div className="grid" ref={scrollerRef} onScroll={onScroll}>
       {/* "grid" is also Tailwind's display:grid, which would stretch a short
           sheet's rows to fill the window; alignSelf keeps rows at their height. */}
       <table
@@ -1100,73 +448,23 @@ export function SheetGridTable({
           </tr>
         </thead>
         <tbody>
-          {sheet.rows.map((row, r) => {
-            const sticky: CSSProperties | undefined =
-              r < frozen ? { position: "sticky", top: frozenTop[r], zIndex: 2 } : undefined;
-            return (
-              <tr key={r} style={sheet.rowHeights ? { height: sheet.rowHeights[r] } : undefined}>
-                <td className="rn" style={sticky ? { ...sticky, zIndex: 3, left: 0 } : undefined}>
-                  {r + 1}
-                </td>
-                {row.map((cell, c) => {
-                  if (cell.covered) return null;
-                  const value =
-                    cell.formula && !cell.text
-                      ? computed?.get(computedKey(sheet.name, r, c))
-                      : undefined;
-                  // A computed number takes the colour its format asks for
-                  // ("[Red]" on negatives) and the right alignment a literal
-                  // number gets, which the empty cell could not be given.
-                  const valueStyle: CSSProperties | undefined = value
-                    ? {
-                        ...(value.color ? { color: value.color } : null),
-                        ...(value.numeric && !cell.style?.textAlign
-                          ? { textAlign: "right" as const }
-                          : null),
-                      }
-                    : undefined;
-                  return (
-                    <td
-                      key={c}
-                      rowSpan={cell.rowSpan}
-                      colSpan={cell.colSpan}
-                      className={[
-                        cell.numeric || value?.numeric ? "n" : "",
-                        !cell.text && cell.formula && !value ? "fm" : "",
-                        selected && selected.r === r && selected.c === c ? "sel" : "",
-                      ]
-                        .filter(Boolean)
-                        .join(" ")}
-                      style={
-                        widths
-                          ? {
-                              height: "auto",
-                              maxWidth: "none",
-                              textOverflow: "clip",
-                              ...(sticky ? { ...sticky, background: "#fff" } : null),
-                              ...cell.style,
-                              ...valueStyle,
-                            }
-                          : valueStyle
-                      }
-                      onClick={() => onSelect?.({ r, c })}
-                      title={cell.formula || cell.text}
-                    >
-                      <CellContent cell={cell} unclipped={!!widths} computed={value} />
-                    </td>
-                  );
-                })}
-              </tr>
-            );
-          })}
+          {sheet.rows.slice(0, frozen).map((row, r) => renderRow(row, r))}
+          {spacer("pad-top", padTop)}
+          {sheet.rows.slice(from, to).map((row, i) => renderRow(row, from + i))}
+          {spacer("pad-bottom", padBottom)}
         </tbody>
       </table>
     </div>
   );
 }
 
-interface Props {
-  jobId: string;
+/** A workbook already read into preview sheets (built in the browser). */
+export interface PrebuiltWorkbook {
+  sheets: Sheet[];
+  computed?: Map<string, ComputedCell>;
+}
+
+interface CommonProps {
   /** Shown in the title bar until the real file name arrives. */
   fileName?: string;
   /** Inline height in px; the full-screen view always fills the viewport. */
@@ -1177,13 +475,28 @@ interface Props {
   onClose?: () => void;
 }
 
-export function SpreadsheetWindow({
-  jobId,
-  fileName,
-  height = 420,
-  startBig = false,
-  onClose,
-}: Props) {
+/** A finished job's Excel, downloaded and read here. */
+interface JobProps extends CommonProps {
+  jobId: string;
+  workbook?: undefined;
+}
+
+/** A workbook the page built; the page also makes the file for "Descargar". */
+interface PrebuiltProps extends CommonProps {
+  jobId?: undefined;
+  workbook: PrebuiltWorkbook;
+  onDownload: () => void;
+  /** The file for "Descargar" is being made. */
+  downloading?: boolean;
+  /** A newer workbook is being built: the one shown is dimmed until it arrives. */
+  updating?: boolean;
+}
+
+type Props = JobProps | PrebuiltProps;
+
+export function SpreadsheetWindow(props: Props) {
+  const { jobId, fileName, height = 420, startBig = false, onClose } = props;
+  const prebuilt = props.workbook ? props : undefined;
   const [big, setBig] = useState(startBig);
   const [sheetIndex, setSheetIndex] = useState(0);
   const [selected, setSelected] = useState<{ r: number; c: number } | null>(null);
@@ -1192,9 +505,29 @@ export function SpreadsheetWindow({
 
   useEffect(() => setMounted(true), []);
 
-  const { data, isLoading, error } = useWorkbook(jobId, true);
-  const sheet = data?.sheets[sheetIndex];
-  const { data: computed } = useFormulaValues(jobId, data);
+  const job = useWorkbook(jobId, !!jobId);
+  const isLoading = prebuilt ? false : job.isLoading;
+  const error = prebuilt ? null : job.error;
+  const data: (Partial<Workbook> & { sheets: Sheet[] }) | undefined = prebuilt
+    ? { sheets: prebuilt.workbook.sheets }
+    : job.data;
+  const sheetCount = data?.sheets.length ?? 0;
+  const safeIndex = sheetIndex < sheetCount ? sheetIndex : 0;
+  const sheet = data?.sheets[safeIndex];
+  const { data: jobComputed } = useFormulaValues(jobId, job.data);
+  const computed = prebuilt ? prebuilt.workbook.computed : jobComputed;
+
+  const download = () => {
+    if (prebuilt) {
+      prebuilt.onDownload();
+    } else if (job.data?.blob) {
+      saveBlob(job.data.blob, job.data.filename);
+    } else if (jobId) {
+      void apiClient
+        .downloadExcel(jobId)
+        .then((r) => (r.success && r.blob ? saveBlob(r.blob, r.filename || title) : undefined));
+    }
+  };
 
   const closeBig = useCallback(() => {
     if (startBig) {
@@ -1224,6 +557,7 @@ export function SpreadsheetWindow({
   }, [sheetIndex]);
 
   const title = data?.filename || fileName || "Excel";
+  const updating = !!prebuilt?.updating;
 
   const formulaBar = useMemo(() => {
     if (!sheet || !selected) return { ref: "A1", value: "" };
@@ -1261,13 +595,7 @@ export function SpreadsheetWindow({
             {error instanceof Error ? error.message : "error desconocido"}.
           </p>
           <p style={{ marginTop: 12 }}>
-            <button
-              className="ak-ghost"
-              type="button"
-              onClick={() => apiClient.downloadExcel(jobId).then((r) =>
-                r.success && r.blob ? saveBlob(r.blob, r.filename || title) : undefined,
-              )}
-            >
+            <button className="ak-ghost" type="button" onClick={download}>
               Descargar
             </button>
           </p>
@@ -1282,7 +610,7 @@ export function SpreadsheetWindow({
             <button
               className="ak-ghost"
               type="button"
-              onClick={() => saveBlob(data.blob, data.filename)}
+              onClick={download}
             >
               Descargar
             </button>
@@ -1309,7 +637,10 @@ export function SpreadsheetWindow({
     : "← cambia de hoja · desliza →";
 
   const win = (
-    <div className="ak-win" style={big ? undefined : { height }}>
+    <div
+      className={updating ? "ak-win upd-on" : "ak-win"}
+      style={big ? undefined : { height }}
+    >
       <div className="tb">
         <span className="dots">
           <i />
@@ -1317,19 +648,9 @@ export function SpreadsheetWindow({
           <i />
         </span>
         <span className="fnm">{title}</span>
-        <button
-          type="button"
-          onClick={() =>
-            data?.blob
-              ? saveBlob(data.blob, data.filename)
-              : apiClient
-                  .downloadExcel(jobId)
-                  .then((r) =>
-                    r.success && r.blob ? saveBlob(r.blob, r.filename || title) : undefined,
-                  )
-          }
-        >
-          Descargar
+        {updating ? <span className="upd">Actualizando...</span> : null}
+        <button type="button" onClick={download} disabled={!!prebuilt?.downloading}>
+          {prebuilt?.downloading ? "Preparando..." : "Descargar"}
         </button>
         <button type="button" onClick={() => (big ? closeBig() : setBig(true))}>
           {big ? "Cerrar ✕" : "Abrir en grande ⤢"}
@@ -1344,7 +665,7 @@ export function SpreadsheetWindow({
         {(data?.sheets || []).map((s, i) => (
           <span
             key={s.name}
-            className={i === sheetIndex ? "on" : ""}
+            className={i === safeIndex ? "on" : ""}
             onClick={() => setSheetIndex(i)}
           >
             {s.name}
