@@ -96,7 +96,7 @@ function LoginForm() {
 
     // Redirect based on domain
     const isAdminDomain = hostname.includes("admin.");
-    router.push(isAdminDomain ? "/support" : "/dashboard");
+    router.push(isAdminDomain ? "/support" : "/clientes");
     router.refresh();
   };
 

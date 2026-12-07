@@ -54,9 +54,12 @@ function GenerarInner() {
   const lastBuiltKey = useRef<string | null>(null)
 
   const [code, setCode] = useState<string>(params.get('cliente') || '')
-  const [mode, setMode] = useState<'all' | 'pick'>(params.get('mes') ? 'pick' : 'all')
-  const [from, setFrom] = useState(params.get('mes') || '')
-  const [to, setTo] = useState(params.get('mes') || '')
+  // Preselection from the URL: ?mes=YYYY-MM (one month) or ?desde=&hasta= (a range).
+  const initialFrom = params.get('desde') || params.get('mes') || ''
+  const initialTo = params.get('hasta') || params.get('mes') || initialFrom
+  const [mode, setMode] = useState<'all' | 'pick'>(initialFrom ? 'pick' : 'all')
+  const [from, setFrom] = useState(initialFrom)
+  const [to, setTo] = useState(initialTo)
   const [jobType, setJobType] = useState<'formularios' | 'detallado'>('formularios')
   const [categories, setCategories] = useState<Category[]>([
     'ingresos',

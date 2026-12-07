@@ -1,6 +1,6 @@
 import { redirect } from 'next/navigation'
 
-// The jobs list lives at /descargas (tab named by JOBS_LABEL).
+// Downloads in progress show inside each client's row on /clientes.
 export default function TrabajosRedirect() {
-  redirect('/descargas')
+  redirect('/clientes')
 }
