@@ -172,8 +172,8 @@ export class StreamingExcelWriter {
   }
 
   /** "={src}{row}/{rate}" so a base left empty follows its tax column. */
-  createBaseFormula(header: string, sourceCol: number, rowIdx: number): [string | number, boolean] {
-    const tokens = header.split(/\s+/).filter((t) => t.includes("%"));
+  createBaseFormula(originalKey: string, sourceCol: number, rowIdx: number): [string | number, boolean] {
+    const tokens = originalKey.split(/\s+/).filter((t) => t.includes("%"));
     if (tokens.length === 0) return [0, false];
     const p = pyFloat(tokens[tokens.length - 1].replace("%", ""));
     if (p === null || !(p > 0)) return [0, false];
@@ -193,9 +193,9 @@ export class StreamingExcelWriter {
     alertRowMap: Map<string, number> | null = null,
     alertSource = "invoice",
   ): void {
-    const docId = (doc["CUFE/CUDE"] || doc["doc_id"]) as string | undefined;
+    const docId = (doc["CUFE/CUDE"] ?? "") as string;
     let isOdd: boolean;
-    const z = docId !== undefined && zebraInfo ? zebraInfo.get(String(docId)) : undefined;
+    const z = zebraInfo ? zebraInfo.get(String(docId)) : undefined;
     if (z) isOdd = z.useZebra ? z.zebraPosition % 2 === 1 : false;
     else isOdd = rowIdx % 2 === 1;
     if (!hasAlert && (doc["Alerta"] === "SOBRA" || doc["Alerta"] === "FALTA")) hasAlert = doc["Alerta"] as string;
@@ -209,7 +209,7 @@ export class StreamingExcelWriter {
         const v = findValueInDocument(doc, info.header);
         if (v !== null && v !== undefined && v !== 0 && v !== false) value = v;
         else if (info.sourceCol) {
-          const [f, ok] = this.createBaseFormula(info.header, info.sourceCol, rowIdx);
+          const [f, ok] = this.createBaseFormula(info.sourceKey!, info.sourceCol, rowIdx);
           value = f;
           isFormula = ok;
         } else value = 0;
@@ -221,12 +221,11 @@ export class StreamingExcelWriter {
         value = findValueInDocument(doc, info.header);
         if (value === null || value === undefined) value = info.isMonetary ? 0 : "";
       }
-      if (typeof value === "string" && value.startsWith("=")) isFormula = true;
-
-      if (info.isDate && truthy(value) && !isFormula) {
+      if (info.isDate && truthy(value)) {
         const parsed = value instanceof PyDate ? value : parseDateValue(pyStr(value));
         value = parsed ?? pyStr(value);
-      } else if (info.isMonetary && typeof value === "string" && value && !isFormula) {
+      } else if (info.isMonetary && typeof value === "string" && value) {
+        // Python float() fails on a "=X5/0.19" formula string, so such a cell ends as 0.
         value = pyFloat(value.replace(/,/g, "")) ?? 0;
       } else if (!isFormula && !isNumber(value) && !(value instanceof PyDate)) {
         value = pyStr(value);
@@ -240,7 +239,7 @@ export class StreamingExcelWriter {
         info.section, isOdd, isCurrency, hasAlert, isHighlight, info.isAiu, isNoteRow, rowColor, isDateFmt, alertSource,
       );
 
-      if (isFormula) {
+      if (isFormula && typeof value === "string") {
         ws.writeFormula(rowIdx, col, value as string, fmt);
       } else if (info.colType === "cufe_cude" && docId) {
         let linkFmt: SpecFormat | undefined;
@@ -254,7 +253,7 @@ export class StreamingExcelWriter {
           linkFmt = this.registry.getFormat(`hyperlink_${rt}`) ?? this.registry.getFormat("hyperlink");
         }
         ws.writeUrl(rowIdx, col, `https://app.autokufe.com/pdf/${docId}`, linkFmt, String(docId));
-      } else if (info.colType === "difference" && hasAlert && docId && alertRowMap?.has(String(docId))) {
+      } else if (info.colType === "difference" && hasAlert && docId && alertRowMap && alertRowMap.size > 0 && alertRowMap.has(String(docId))) {
         const target = alertRowMap.get(String(docId))!;
         const dfmt = this.registry.getFormat(`hyperlink_diferencia_${hasAlert}_${rt}`) ?? fmt;
         ws.writeUrl(rowIdx, col, `internal:'Alertas'!A${target}`, dfmt, `$ ${formatThousands2(value as number)}`);
@@ -286,10 +285,13 @@ export class StreamingExcelWriter {
 
   private createExogenaSheet(cfg: ExogenaConfig): void {
     const wb = this.workbook;
+    if (cfg.nitToName.size === 0) return;
     const source = wb.getWorksheet(cfg.sourceSheet);
     if (!source) return;
     if (!source.tables.includes(cfg.tableName)) {
-      source.table(0, 0, source.maxRow(), source.maxCol(), cfg.tableName);
+      const maxRow = source.maxRow();
+      const maxCol = source.maxCol();
+      if (maxRow > 0 && maxCol >= 0) source.table(0, 0, maxRow, maxCol, cfg.tableName);
     }
     if (wb.getWorksheet(cfg.sheetName)) wb.removeWorksheet(cfg.sheetName);
     const names = wb.sheetnames;
