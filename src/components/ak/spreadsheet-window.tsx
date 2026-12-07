@@ -240,6 +240,56 @@ export function CellContent({
   );
 }
 
+const OVERSCAN_PX = 600;
+
+/**
+ * The rows the grid renders: the frozen rows plus those near the viewport,
+ * with the height of the rows left out above and below. A merged range that
+ * crosses the window's edge is rendered whole, so its master cell is there.
+ */
+function rowSpans(sheet: Sheet): [number, number][] {
+  const spans: [number, number][] = [];
+  sheet.rows.forEach((row, r) => {
+    for (const cell of row) {
+      if (cell.rowSpan && cell.rowSpan > 1) spans.push([r, r + cell.rowSpan - 1]);
+    }
+  });
+  return spans;
+}
+
+function visibleRows(
+  sheet: Sheet,
+  spans: [number, number][],
+  frozen: number,
+  scrollTop: number,
+  viewHeight: number,
+) {
+  const n = sheet.rows.length;
+  const height = (r: number) => sheet.rowHeights?.[r] ?? 20;
+  const top = Math.max(0, scrollTop - OVERSCAN_PX);
+  const bottom = scrollTop + viewHeight + OVERSCAN_PX;
+
+  let y = 0;
+  for (let r = 0; r < frozen; r++) y += height(r);
+  let from = frozen;
+  while (from < n && y + height(from) < top) y += height(from++);
+  let to = from;
+  let end = y;
+  while (to < n && end < bottom) end += height(to++);
+
+  // Widen the window to whole merged ranges.
+  for (const [r, last] of spans) {
+    if (r < from && last >= from && r >= frozen) from = r;
+    if (r < to && last >= to) to = last + 1;
+  }
+
+  let padTop = 0;
+  for (let r = frozen; r < from; r++) padTop += height(r);
+  let padBottom = 0;
+  for (let r = to; r < n; r++) padBottom += height(r);
+  return { from, to, padTop, padBottom };
+}
+
 /**
  * One sheet as a grid: the column letters, the row numbers, the file's own
  * widths, heights, frozen rows and merged cells.
@@ -269,8 +319,104 @@ export function SheetGridTable({
     frozenTop.push(top);
     top += sheet.rowHeights?.[r] ?? 20;
   }
+
+  const [viewport, setViewport] = useState({ top: 0, height: 900 });
+  const scrollerRef = useRef<HTMLDivElement | null>(null);
+  const frame = useRef(0);
+  const setScroller = useCallback(
+    (node: HTMLDivElement | null) => {
+      scrollerRef.current = node;
+      if (typeof gridRef === "function") gridRef(node);
+      else if (gridRef) (gridRef as React.MutableRefObject<HTMLDivElement | null>).current = node;
+      if (node) setViewport({ top: node.scrollTop, height: node.clientHeight || 900 });
+    },
+    [gridRef],
+  );
+  const onScroll = useCallback(() => {
+    if (frame.current) return;
+    frame.current = requestAnimationFrame(() => {
+      frame.current = 0;
+      const node = scrollerRef.current;
+      if (node) setViewport({ top: node.scrollTop, height: node.clientHeight || 900 });
+    });
+  }, []);
+  useEffect(() => () => cancelAnimationFrame(frame.current), []);
+
+  const spans = useMemo(() => rowSpans(sheet), [sheet]);
+  const { from, to, padTop, padBottom } = useMemo(
+    () => visibleRows(sheet, spans, frozen, viewport.top, viewport.height),
+    [sheet, spans, frozen, viewport.top, viewport.height],
+  );
+
+  const renderRow = (row: Cell[], r: number) => {
+    const sticky: CSSProperties | undefined =
+      r < frozen ? { position: "sticky", top: frozenTop[r], zIndex: 2 } : undefined;
+    return (
+      <tr key={r} style={sheet.rowHeights ? { height: sheet.rowHeights[r] } : undefined}>
+        <td className="rn" style={sticky ? { ...sticky, zIndex: 3, left: 0 } : undefined}>
+          {r + 1}
+        </td>
+        {row.map((cell, c) => {
+          if (cell.covered) return null;
+          const value =
+            cell.formula && !cell.text
+              ? computed?.get(computedKey(sheet.name, r, c))
+              : undefined;
+          // A computed number takes the colour its format asks for
+          // ("[Red]" on negatives) and the right alignment a literal
+          // number gets, which the empty cell could not be given.
+          const valueStyle: CSSProperties | undefined = value
+            ? {
+                ...(value.color ? { color: value.color } : null),
+                ...(value.numeric && !cell.style?.textAlign
+                  ? { textAlign: "right" as const }
+                  : null),
+              }
+            : undefined;
+          return (
+            <td
+              key={c}
+              rowSpan={cell.rowSpan}
+              colSpan={cell.colSpan}
+              className={[
+                cell.numeric || value?.numeric ? "n" : "",
+                !cell.text && cell.formula && !value ? "fm" : "",
+                selected && selected.r === r && selected.c === c ? "sel" : "",
+              ]
+                .filter(Boolean)
+                .join(" ")}
+              style={
+                widths
+                  ? {
+                      height: "auto",
+                      maxWidth: "none",
+                      textOverflow: "clip",
+                      ...(sticky ? { ...sticky, background: "#fff" } : null),
+                      ...cell.style,
+                      ...valueStyle,
+                    }
+                  : valueStyle
+              }
+              onClick={() => onSelect?.({ r, c })}
+              title={cell.formula || cell.text}
+            >
+              <CellContent cell={cell} unclipped={!!widths} computed={value} />
+            </td>
+          );
+        })}
+      </tr>
+    );
+  };
+
+  const spacer = (key: string, height: number) =>
+    height > 0 ? (
+      <tr key={key} aria-hidden style={{ height }}>
+        <td colSpan={sheet.cols + 1} style={{ padding: 0, border: 0, height }} />
+      </tr>
+    ) : null;
+
   return (
-    <div className="grid" ref={gridRef}>
+    <div className="grid" ref={setScroller} onScroll={onScroll}>
       {/* "grid" is also Tailwind's display:grid, which would stretch a short
           sheet's rows to fill the window; alignSelf keeps rows at their height. */}
       <table
@@ -299,73 +445,23 @@ export function SheetGridTable({
           </tr>
         </thead>
         <tbody>
-          {sheet.rows.map((row, r) => {
-            const sticky: CSSProperties | undefined =
-              r < frozen ? { position: "sticky", top: frozenTop[r], zIndex: 2 } : undefined;
-            return (
-              <tr key={r} style={sheet.rowHeights ? { height: sheet.rowHeights[r] } : undefined}>
-                <td className="rn" style={sticky ? { ...sticky, zIndex: 3, left: 0 } : undefined}>
-                  {r + 1}
-                </td>
-                {row.map((cell, c) => {
-                  if (cell.covered) return null;
-                  const value =
-                    cell.formula && !cell.text
-                      ? computed?.get(computedKey(sheet.name, r, c))
-                      : undefined;
-                  // A computed number takes the colour its format asks for
-                  // ("[Red]" on negatives) and the right alignment a literal
-                  // number gets, which the empty cell could not be given.
-                  const valueStyle: CSSProperties | undefined = value
-                    ? {
-                        ...(value.color ? { color: value.color } : null),
-                        ...(value.numeric && !cell.style?.textAlign
-                          ? { textAlign: "right" as const }
-                          : null),
-                      }
-                    : undefined;
-                  return (
-                    <td
-                      key={c}
-                      rowSpan={cell.rowSpan}
-                      colSpan={cell.colSpan}
-                      className={[
-                        cell.numeric || value?.numeric ? "n" : "",
-                        !cell.text && cell.formula && !value ? "fm" : "",
-                        selected && selected.r === r && selected.c === c ? "sel" : "",
-                      ]
-                        .filter(Boolean)
-                        .join(" ")}
-                      style={
-                        widths
-                          ? {
-                              height: "auto",
-                              maxWidth: "none",
-                              textOverflow: "clip",
-                              ...(sticky ? { ...sticky, background: "#fff" } : null),
-                              ...cell.style,
-                              ...valueStyle,
-                            }
-                          : valueStyle
-                      }
-                      onClick={() => onSelect?.({ r, c })}
-                      title={cell.formula || cell.text}
-                    >
-                      <CellContent cell={cell} unclipped={!!widths} computed={value} />
-                    </td>
-                  );
-                })}
-              </tr>
-            );
-          })}
+          {sheet.rows.slice(0, frozen).map((row, r) => renderRow(row, r))}
+          {spacer("pad-top", padTop)}
+          {sheet.rows.slice(from, to).map((row, i) => renderRow(row, from + i))}
+          {spacer("pad-bottom", padBottom)}
         </tbody>
       </table>
     </div>
   );
 }
 
-interface Props {
-  jobId: string;
+/** A workbook already read into preview sheets (built in the browser). */
+export interface PrebuiltWorkbook {
+  sheets: Sheet[];
+  computed?: Map<string, ComputedCell>;
+}
+
+interface CommonProps {
   /** Shown in the title bar until the real file name arrives. */
   fileName?: string;
   /** Inline height in px; the full-screen view always fills the viewport. */
@@ -376,13 +472,28 @@ interface Props {
   onClose?: () => void;
 }
 
-export function SpreadsheetWindow({
-  jobId,
-  fileName,
-  height = 420,
-  startBig = false,
-  onClose,
-}: Props) {
+/** A finished job's Excel, downloaded and read here. */
+interface JobProps extends CommonProps {
+  jobId: string;
+  workbook?: undefined;
+}
+
+/** A workbook the page built; the page also makes the file for "Descargar". */
+interface PrebuiltProps extends CommonProps {
+  jobId?: undefined;
+  workbook: PrebuiltWorkbook;
+  onDownload: () => void;
+  /** The file for "Descargar" is being made. */
+  downloading?: boolean;
+  /** A newer workbook is being built: the one shown is dimmed until it arrives. */
+  updating?: boolean;
+}
+
+type Props = JobProps | PrebuiltProps;
+
+export function SpreadsheetWindow(props: Props) {
+  const { jobId, fileName, height = 420, startBig = false, onClose } = props;
+  const prebuilt = props.workbook ? props : undefined;
   const [big, setBig] = useState(startBig);
   const [sheetIndex, setSheetIndex] = useState(0);
   const [selected, setSelected] = useState<{ r: number; c: number } | null>(null);
@@ -391,9 +502,29 @@ export function SpreadsheetWindow({
 
   useEffect(() => setMounted(true), []);
 
-  const { data, isLoading, error } = useWorkbook(jobId, true);
-  const sheet = data?.sheets[sheetIndex];
-  const { data: computed } = useFormulaValues(jobId, data);
+  const job = useWorkbook(jobId, !!jobId);
+  const isLoading = prebuilt ? false : job.isLoading;
+  const error = prebuilt ? null : job.error;
+  const data: (Partial<Workbook> & { sheets: Sheet[] }) | undefined = prebuilt
+    ? { sheets: prebuilt.workbook.sheets }
+    : job.data;
+  const sheetCount = data?.sheets.length ?? 0;
+  const safeIndex = sheetIndex < sheetCount ? sheetIndex : 0;
+  const sheet = data?.sheets[safeIndex];
+  const { data: jobComputed } = useFormulaValues(jobId, job.data);
+  const computed = prebuilt ? prebuilt.workbook.computed : jobComputed;
+
+  const download = () => {
+    if (prebuilt) {
+      prebuilt.onDownload();
+    } else if (job.data?.blob) {
+      saveBlob(job.data.blob, job.data.filename);
+    } else if (jobId) {
+      void apiClient
+        .downloadExcel(jobId)
+        .then((r) => (r.success && r.blob ? saveBlob(r.blob, r.filename || title) : undefined));
+    }
+  };
 
   const closeBig = useCallback(() => {
     if (startBig) {
@@ -423,6 +554,7 @@ export function SpreadsheetWindow({
   }, [sheetIndex]);
 
   const title = data?.filename || fileName || "Excel";
+  const updating = !!prebuilt?.updating;
 
   const formulaBar = useMemo(() => {
     if (!sheet || !selected) return { ref: "A1", value: "" };
@@ -460,13 +592,7 @@ export function SpreadsheetWindow({
             {error instanceof Error ? error.message : "error desconocido"}.
           </p>
           <p style={{ marginTop: 12 }}>
-            <button
-              className="ak-ghost"
-              type="button"
-              onClick={() => apiClient.downloadExcel(jobId).then((r) =>
-                r.success && r.blob ? saveBlob(r.blob, r.filename || title) : undefined,
-              )}
-            >
+            <button className="ak-ghost" type="button" onClick={download}>
               Descargar
             </button>
           </p>
@@ -481,7 +607,7 @@ export function SpreadsheetWindow({
             <button
               className="ak-ghost"
               type="button"
-              onClick={() => saveBlob(data.blob, data.filename)}
+              onClick={download}
             >
               Descargar
             </button>
@@ -508,7 +634,10 @@ export function SpreadsheetWindow({
     : "← cambia de hoja · desliza →";
 
   const win = (
-    <div className="ak-win" style={big ? undefined : { height }}>
+    <div
+      className={updating ? "ak-win upd-on" : "ak-win"}
+      style={big ? undefined : { height }}
+    >
       <div className="tb">
         <span className="dots">
           <i />
@@ -516,19 +645,9 @@ export function SpreadsheetWindow({
           <i />
         </span>
         <span className="fnm">{title}</span>
-        <button
-          type="button"
-          onClick={() =>
-            data?.blob
-              ? saveBlob(data.blob, data.filename)
-              : apiClient
-                  .downloadExcel(jobId)
-                  .then((r) =>
-                    r.success && r.blob ? saveBlob(r.blob, r.filename || title) : undefined,
-                  )
-          }
-        >
-          Descargar
+        {updating ? <span className="upd">Actualizando...</span> : null}
+        <button type="button" onClick={download} disabled={!!prebuilt?.downloading}>
+          {prebuilt?.downloading ? "Preparando..." : "Descargar"}
         </button>
         <button type="button" onClick={() => (big ? closeBig() : setBig(true))}>
           {big ? "Cerrar ✕" : "Abrir en grande ⤢"}
@@ -543,7 +662,7 @@ export function SpreadsheetWindow({
         {(data?.sheets || []).map((s, i) => (
           <span
             key={s.name}
-            className={i === sheetIndex ? "on" : ""}
+            className={i === safeIndex ? "on" : ""}
             onClick={() => setSheetIndex(i)}
           >
             {s.name}

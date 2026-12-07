@@ -856,6 +856,19 @@
   flex: 1;
   min-height: 0;
 }
+.ak-win.upd-on .grid {
+  opacity: 0.45;
+  transition: opacity 0.15s;
+}
+.ak-win .tb .upd {
+  font-size: 12px;
+  color: #217346;
+  font-style: italic;
+}
+.ak-win .tb button:disabled {
+  opacity: 0.6;
+  cursor: progress;
+}
 .ak-win table {
   border-collapse: separate;
   border-spacing: 0;
