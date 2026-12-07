@@ -95,6 +95,31 @@ export class Dec {
     return fix(neg, coeff, exp, prec);
   }
 
+  mul(other: Dec, prec = 28): Dec {
+    return fix(this.neg !== other.neg, this.coeff * other.coeff, this.exp + other.exp, prec);
+  }
+
+  /** -1, 0 or 1, as Python compares Decimal values. */
+  cmp(other: Dec): number {
+    const exp = Math.min(this.exp, other.exp);
+    const a = this.signed() * pow10(this.exp - exp);
+    const b = other.signed() * pow10(other.exp - exp);
+    return a < b ? -1 : a > b ? 1 : 0;
+  }
+
+  /** int(self.quantize(Decimal('1'), rounding=ROUND_HALF_UP)). */
+  quantizeHalfUpInt(): number {
+    let q: bigint;
+    if (this.exp >= 0) q = this.coeff * pow10(this.exp);
+    else {
+      const d = pow10(-this.exp);
+      q = this.coeff / d;
+      if ((this.coeff % d) * TWO >= d) q += ONE;
+    }
+    const n = Number(q);
+    return this.neg && n !== 0 ? -n : n;
+  }
+
   /** Python Decimal.__str__ (scientific notation off the plain range). */
   toString(): string {
     const intStr = this.coeff.toString();

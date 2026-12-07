@@ -19,6 +19,14 @@ import {
   writeVoidedTxnsSheet,
 } from "../excel/sheetWriters";
 import { PyDate, type SpecFormat, type SpecWorksheet } from "../excel/spec";
+import { aggregateForExogena, type ExoEntry } from "../forms/exogena/aggregator";
+import { generate1001Records } from "../forms/exogena/format1001";
+import { generate1003Records } from "../forms/exogena/format1003";
+import { generate1005Records } from "../forms/exogena/format1005";
+import { generate1006Records } from "../forms/exogena/format1006";
+import { generate1007Records } from "../forms/exogena/format1007";
+import { writeExogenaSheets } from "../forms/exogena/writer";
+import { Dec } from "../utils/pyDecimal";
 import { StreamingExcelWriter } from "../excel/writer";
 import { cleanPercentageFormat, generateColumnName, rsplitOnce, sortKeysByCodeAndPercentage } from "../reports/formatter";
 import type { DiscardInfo } from "../utils/discardTracker";
@@ -419,14 +427,6 @@ export function buildSheetHeadersAndFormulas(
 /** Part B stub: reports/consolidado.py write_consolidado_sheet (leaves the sheet empty). */
 export function writeConsolidadoSheet(_writer: StreamingExcelWriter, _ws: SpecWorksheet, _args: Record<string, unknown>): void {}
 
-/** Part B stub: forms/exogena/aggregator.py aggregate_for_exogena (no third parties). */
-export function aggregateForExogena(_invoices: Map<string, Doc>, _notes: Map<string, Doc>, _targetGroup: string): Map<string, Doc> {
-  return new Map();
-}
-
-/** Part B stub: forms/exogena/writer.py write_exogena_sheets (writes nothing). */
-export function writeExogenaSheets(_writer: StreamingExcelWriter, _records: Record<string, Doc[]>): void {}
-
 /** Part C stub: payroll sheet writer write_nomina_sheet (leaves the sheet empty). */
 export function writeNominaSheet(_writer: StreamingExcelWriter, _ws: SpecWorksheet, _data: Doc[], _sheetName: string, _rowColors: Map<string, string>): void {}
 
@@ -437,6 +437,24 @@ export function writeVoidedPayrollsSheet(_writer: StreamingExcelWriter, _ws: Spe
 export function writeAlertsSheet(_writer: StreamingExcelWriter, _ws: SpecWorksheet, _records: AlertRecord[]): void {}
 
 // ---------------------------------------------------------------------------
+
+/** Art. 490 ET IVA deduction ratio (gravado / total net income), 1 when not IVA responsible. */
+function ivaDeductionRatio(emitido: Map<string, ExoEntry>, isIvaResponsible: boolean): Dec {
+  let ratio = Dec.parse("1")!;
+  if (!isIvaResponsible || emitido.size === 0) return ratio;
+  const zero = Dec.parse("0")!;
+  let gravado = zero;
+  let total = zero;
+  for (const e of emitido.values()) {
+    const net = e.ingreso_bruto.add(e.debit_notes_total).sub(e.devoluciones);
+    if (net.cmp(zero) <= 0) continue;
+    total = total.add(net);
+    const netIva = e.iva_generado.add(e.iva_from_debit_notes).sub(e.iva_from_credit_notes);
+    if (netIva.cmp(zero) > 0) gravado = gravado.add(net);
+  }
+  if (total.cmp(zero) > 0) ratio = gravado.div(total);
+  return ratio;
+}
 
 export interface OrganizeInput {
   fe: Map<string, Doc>;
@@ -665,8 +683,14 @@ export function organizeExcelData(input: OrganizeInput): StreamingExcelWriter | 
   const exoRecords: Record<string, Doc[]> = { "1001": [], "1003": [], "1005": [], "1006": [], "1007": [], "2276": [] };
   if (input.jobType !== "detallado") {
     try {
-      aggregateForExogena(fe, ne, "Emitido");
-      aggregateForExogena(fr, nr, "Recibido");
+      const emitido = aggregateForExogena(fe, ne, "Emitido");
+      const recibido = aggregateForExogena(fr, nr, "Recibido");
+      const ratio = ivaDeductionRatio(emitido, input.isIvaResponsible);
+      exoRecords["1003"] = generate1003Records(emitido);
+      exoRecords["1006"] = generate1006Records(emitido);
+      exoRecords["1007"] = generate1007Records(emitido);
+      exoRecords["1001"] = generate1001Records(recibido, ratio);
+      exoRecords["1005"] = generate1005Records(recibido, ratio);
     } catch {
       // Exogena generation is non-blocking, as in Python.
     }
@@ -718,7 +742,7 @@ export function organizeExcelData(input: OrganizeInput): StreamingExcelWriter | 
   const anyExogena = Object.values(exoRecords).some((r) => r.length);
   if (anyExogena && input.jobType !== "detallado") {
     try {
-      writeExogenaSheets(writer, exoRecords);
+      writeExogenaSheets(writer.workbook, exoRecords);
     } catch {
       // Non-blocking, as in Python.
     }
