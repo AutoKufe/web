@@ -121,7 +121,7 @@ function GenerarInner() {
             consolidationInterval: ENGINE_INTERVAL[consolidation],
             jobType,
             isIvaResponsible: client.is_iva_responsible === true,
-            reportName: fileName,
+            reportName: fileName.replace(/\.xlsx$/, ''),
             listadoSheet: 'Listado',
           },
         }
@@ -414,11 +414,11 @@ function GenerarInner() {
         <div style={{ marginTop: 22 }}>
           <SpreadsheetWindow
             workbook={builder.workbook}
-            fileName={`${fileName}.xlsx`}
+            fileName={fileName}
             height={520}
             updating={builder.building}
             downloading={builder.downloading}
-            onDownload={() => builder.download(`${fileName}.xlsx`)}
+            onDownload={() => builder.download(fileName)}
           />
         </div>
       ) : null}
