@@ -18,7 +18,10 @@ import {
   filterNitsWithValues,
   type VoidedGroup,
   writeGenericSheet,
+  writeAlertsSheet,
   writeConsolidadoSheet,
+  writeNominaSheet,
+  writeVoidedPayrollsSheet,
   writeVoidedTxnsSheet,
 } from "../excel/sheetWriters";
 import { PyDate, type SpecFormat, type SpecWorksheet } from "../excel/spec";
@@ -470,23 +473,6 @@ export function buildSheetHeadersAndFormulas(
   });
   return { headers, aiuIndices, taxFormulas, retFormulas };
 }
-
-// ---------------------------------------------------------------------------
-// Stubs for parts B and C of the port. Each keeps the Python call site in
-// organizeExcelData; the real implementations replace these bodies.
-// ---------------------------------------------------------------------------
-
-
-/** Part C stub: payroll sheet writer write_nomina_sheet (leaves the sheet empty). */
-export function writeNominaSheet(_writer: StreamingExcelWriter, _ws: SpecWorksheet, _data: Doc[], _sheetName: string, _rowColors: Map<string, string>): void {}
-
-/** Part C stub: write_voided_payrolls_sheet (leaves the sheet empty). */
-export function writeVoidedPayrollsSheet(_writer: StreamingExcelWriter, _ws: SpecWorksheet, _groups: Doc[], _sheetName: string, _rowColors: Map<string, string>): void {}
-
-/** Part B stub: write_alerts_sheet (leaves the sheet empty). */
-export function writeAlertsSheet(_writer: StreamingExcelWriter, _ws: SpecWorksheet, _records: AlertRecord[]): void {}
-
-// ---------------------------------------------------------------------------
 
 /** Art. 490 ET IVA deduction ratio (gravado / total net income), 1 when not IVA responsible. */
 function ivaDeductionRatio(emitido: Map<string, ExoEntry>, isIvaResponsible: boolean): Dec {

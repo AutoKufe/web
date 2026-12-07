@@ -3,9 +3,10 @@ import { ALERT_COLOR, ALERT_LEGEND, WARNING_COLOR } from "./colors";
 import { type AlertState, precomputeSpecialZebraInfo } from "./coloring";
 import { type CellValue, PyDate, type SpecFormat, type SpecWorksheet } from "./spec";
 import { getColumnLetter, StreamingExcelWriter } from "./writer";
+import { buildColumnToSectionMap } from "./sectionStyles";
 import { FIELDS, SHEETS, TABLES } from "../config/fieldNames";
 import { TIPOS_IMPUESTOS } from "../config/codigosDian";
-import { DEFAULT_TEXT } from "../config/constants";
+import { DEFAULT_TEXT, EXCEL_STYLES } from "../config/constants";
 import { Dec } from "../utils/pyDecimal";
 import { type Doc, get, pyFloat, pyStr, truthy } from "../utils/py";
 
@@ -169,6 +170,168 @@ export function writeVoidedTxnsSheet(
   }
   ws.freezePanes(2, 0);
   if (groups.length) writer.addTable(ws, tableNameFor(sheetName), 1, row - 1, headers.length, headers);
+}
+
+const NOMINA_HEADERS = [
+  "Tipo de Documento", "CUFE/CUDE", "Folio", "Prefijo", "Fecha Emisión",
+  "Fecha Recepción", "NIT Emisor", "Nombre Emisor", "NIT Receptor", "Nombre Receptor",
+  "Tipo Trabajador", "Tipo Contrato", "Sueldo Contractual", "Salario Integral",
+  "Salario Basico", "Transporte", "Hras Extras Diarias", "Comisiones",
+  "Primas", "Cesantias", "Intereses De Cesantias", "Vacaciones",
+  "Incapacidades", "Bonificaciones", "Auxilios", "Otros Conceptos", "Bonos Electronicos",
+  "Total Prestaciones", "Otros Ingresos", "Total Devengado",
+  "Salud", "Pension", "Pension Voluntaria", "AFC",
+  "Retencion Fuente", "Sindicatos", "Otras Deducciones",
+  "Pagos A Terceros", "Anticipos", "Total Deduccion",
+  "Total Neto A Pagar", "Total",
+  "Periodo Nomina", "Fecha Ingreso", "Fecha Liquidacion Inicio",
+  "Fecha Liquidacion Fin", "Fecha Pago", "Tiempo Laborado", "Fecha Retiro",
+  "Estado", "Grupo",
+];
+
+const NOMINA_MONETARY = new Set([
+  "Sueldo Contractual",
+  "Salario Basico", "Transporte", "Hras Extras Diarias", "Comisiones",
+  "Primas", "Cesantias", "Intereses De Cesantias", "Vacaciones",
+  "Incapacidades", "Bonificaciones", "Auxilios", "Otros Conceptos", "Bonos Electronicos",
+  "Total Prestaciones", "Otros Ingresos", "Total Devengado",
+  "Salud", "Pension", "Pension Voluntaria", "AFC",
+  "Retencion Fuente", "Sindicatos", "Otras Deducciones",
+  "Pagos A Terceros", "Anticipos", "Total Deduccion",
+  "Total Neto A Pagar", "Total",
+]);
+
+const isDictValue = (v: unknown): v is Doc => typeof v === "object" && v !== null && !Array.isArray(v) && !(v instanceof PyDate);
+
+/** write_nomina_sheet: payroll rows, monetary columns kept only when some document has a non-zero value. */
+export function writeNominaSheet(
+  writer: StreamingExcelWriter,
+  ws: SpecWorksheet,
+  data: Doc[],
+  sheetName: string,
+  rowColors: Map<string, string> = new Map(),
+): void {
+  if (data.length === 0) {
+    ws.write(0, 0, "No se encontraron datos de nomina para procesar.");
+    return;
+  }
+  const nonzero = new Set<string>();
+  for (const doc of data) {
+    for (const col of NOMINA_MONETARY) {
+      const value = get(doc, col, 0);
+      if ((typeof value === "number" || typeof value === "boolean") && Math.abs(Number(value)) > 0.01) nonzero.add(col);
+    }
+  }
+  const headers = NOMINA_HEADERS.filter((h) => !NOMINA_MONETARY.has(h) || nonzero.has(h));
+  writer.setColumnWidths(ws, headers, data);
+  const columnToSection = buildColumnToSectionMap(headers, "payrolls");
+  const headerMap = new Map(headers.map((h, i) => [h, i + 1]));
+  writer.writeSectionHeaders(ws, headers, "payrolls");
+  writer.writeColumnHeaders(ws, headers, "payrolls");
+  data.forEach((doc, i) => {
+    let id = get(doc, "doc_id", get(doc, "CUFE/CUDE", ""));
+    if (truthy(id) && id !== DEFAULT_TEXT) id = pyStr(id).toLowerCase();
+    const rowColor = rowColors.get(id as string) ?? null;
+    writer.writeDataRow(ws, i + 2, doc, headers, columnToSection, new Set(), new Map(), new Map(), headerMap, rowColor, null, "invoice", false);
+  });
+  ws.freezePanes(2, 0);
+  writer.addTable(ws, tableNameFor(sheetName), 1, data.length + 1, headers.length, headers);
+}
+
+/** write_voided_payrolls_sheet: (original, voiding adjustment) row pairs with the full payroll header set. */
+export function writeVoidedPayrollsSheet(
+  writer: StreamingExcelWriter,
+  ws: SpecWorksheet,
+  groups: unknown[],
+  _sheetName: string,
+  rowColors: Map<string, string> = new Map(),
+): void {
+  if (groups.length === 0) {
+    ws.write(0, 0, "No se encontraron nominas anuladas para procesar.");
+    return;
+  }
+  const headers = NOMINA_HEADERS;
+  const flat: Doc[] = [];
+  for (const g of groups) {
+    if (!isDictValue(g)) continue;
+    if (truthy(g.payroll_original)) flat.push(g.payroll_original as Doc);
+    if (truthy(g.payroll_adjustment)) flat.push(g.payroll_adjustment as Doc);
+  }
+  writer.setColumnWidths(ws, headers, flat);
+  const columnToSection = buildColumnToSectionMap(headers, "voided_payrolls");
+  const headerMap = new Map(headers.map((h, i) => [h, i + 1]));
+  writer.writeSectionHeaders(ws, headers, "voided_payrolls");
+  writer.writeColumnHeaders(ws, headers, "voided_payrolls");
+  const colorOf = (doc: Doc) => {
+    const id = get(doc, "CUFE/CUDE", "");
+    return rowColors.get(truthy(id) ? pyStr(id).toLowerCase() : "") ?? null;
+  };
+  let row = 2;
+  for (const g of groups) {
+    let original: Doc;
+    let adjustment: Doc;
+    if (isDictValue(g)) {
+      original = get(g, "payroll_original", {}) as Doc;
+      adjustment = get(g, "payroll_adjustment", {}) as Doc;
+    } else if (Array.isArray(g) && g.length === 2) {
+      original = isDictValue(g[0]) ? g[0] : {};
+      adjustment = isDictValue(g[1]) ? g[1] : {};
+    } else continue;
+    writer.writeDataRow(ws, row, original, headers, columnToSection, new Set(), new Map(), new Map(), headerMap, colorOf(original), null, "invoice", false);
+    row++;
+    writer.writeDataRow(ws, row, adjustment, headers, columnToSection, new Set(), new Map(), new Map(), headerMap, colorOf(adjustment), null, "invoice", true);
+    row++;
+  }
+  ws.freezePanes(2, 0);
+  writer.addTable(ws, TABLES.voided_payrolls, 1, row - 1, headers.length, headers);
+}
+
+/**
+ * write_alerts_sheet: one row per alert with a link back to the source row.
+ * Python's ws.add_table on this sheet is dropped by the spec (constant_memory), so no table here.
+ */
+export function writeAlertsSheet(writer: StreamingExcelWriter, ws: SpecWorksheet, records: AlertRecord[]): void {
+  if (records.length === 0) return;
+  const headers = ["CUFE/CUDE", "Hoja", "Diferencia", "Tipo", "Detalle"];
+  ws.setColumn(0, 0, 20);
+  ws.setColumn(1, 1, 12);
+  ws.setColumn(2, 2, 18);
+  ws.setColumn(3, 3, 25);
+  ws.setColumn(4, 4, 80);
+  const wb = writer.workbook;
+  const headerFmt = wb.addFormat({
+    bold: true, font_size: 11, bg_color: "#4472C4", font_color: "#FFFFFF", border: 1,
+    border_color: "#2F5496", align: "center", valign: "vcenter",
+  });
+  const border = { border: 1, border_color: "#E0E0E0" };
+  const rowEven = wb.addFormat({ bg_color: "#FFFFFF", valign: "vcenter", ...border });
+  const rowOdd = wb.addFormat({ bg_color: "#F5F5F5", valign: "vcenter", ...border });
+  const linkEven = wb.addFormat({ font_color: "#0066CC", underline: true, bg_color: "#FFFFFF", valign: "vcenter", ...border });
+  const linkOdd = wb.addFormat({ font_color: "#0066CC", underline: true, bg_color: "#F5F5F5", valign: "vcenter", ...border });
+  const cop = EXCEL_STYLES["currency_format_cop"];
+  const auditEven = wb.addFormat({ num_format: cop, bg_color: "#FFFFFF", align: "right", valign: "vcenter", ...border });
+  const auditOdd = wb.addFormat({ num_format: cop, bg_color: "#F5F5F5", align: "right", valign: "vcenter", ...border });
+  // SOBRA/FALTA formats are registered as in Python even though no cell uses them.
+  wb.addFormat({ bg_color: "#F8D7DA", font_color: "#721C24", bold: true, align: "center", valign: "vcenter", ...border });
+  wb.addFormat({ bg_color: "#F5C6CB", font_color: "#721C24", bold: true, align: "center", valign: "vcenter", ...border });
+  wb.addFormat({ bg_color: "#FFF3CD", font_color: "#856404", bold: true, align: "center", valign: "vcenter", ...border });
+  wb.addFormat({ bg_color: "#FFEEBA", font_color: "#856404", bold: true, align: "center", valign: "vcenter", ...border });
+  const detailEven = wb.addFormat({ text_wrap: true, valign: "vcenter", bg_color: "#FFFFFF", ...border });
+  const detailOdd = wb.addFormat({ text_wrap: true, valign: "vcenter", bg_color: "#F5F5F5", ...border });
+
+  headers.forEach((h, i) => ws.write(0, i, h, headerFmt));
+  records.forEach((rec, i) => {
+    const r = i + 1;
+    const odd = i % 2 === 1;
+    const target = `'${rec.sheet_name}'!${getColumnLetter((rec.col_offset ?? 0) + 2)}${rec.row}`;
+    ws.writeUrl(r, 0, `internal:${target}`, odd ? linkOdd : linkEven, rec.doc_id);
+    ws.write(r, 1, rec.sheet_name, odd ? rowOdd : rowEven);
+    const audit = truthy(rec.auditoria) ? pyFloat(rec.auditoria) ?? 0 : 0;
+    ws.write(r, 2, audit, odd ? auditOdd : auditEven);
+    ws.write(r, 3, rec.tipo_alerta as CellValue, odd ? rowOdd : rowEven);
+    ws.write(r, 4, rec.detalle_alerta as CellValue, odd ? detailOdd : detailEven);
+  });
+  ws.freezePanes(1, 0);
 }
 
 /** text_utils.normalize_nit. */

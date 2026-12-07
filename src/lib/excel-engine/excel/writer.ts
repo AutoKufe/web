@@ -263,6 +263,81 @@ export class StreamingExcelWriter {
     }
   }
 
+  /** write_data_row: one data row with per-cell styling (the payroll sheets' path; no zebra, no alert links). */
+  writeDataRow(
+    ws: SpecWorksheet,
+    rowIdx: number,
+    doc: Doc,
+    headers: string[],
+    columnToSection: Map<string, string>,
+    aiuIndices: Set<number>,
+    taxBaseFormulas: Map<string, string>,
+    retBaseFormulas: Map<string, string>,
+    headerMap: Map<string, number>,
+    rowColor: string | null = null,
+    hasAlert: string | null = null,
+    alertSource = "invoice",
+    isNoteRow = false,
+  ): void {
+    const isOdd = rowIdx % 2 === 1;
+    const docId = "CUFE/CUDE" in doc ? doc["CUFE/CUDE"] : "";
+    headers.forEach((header, colIdx) => {
+      const section = columnToSection.get(header) ?? "METADATA";
+      const monetary = isMonetaryColumn(header);
+      let value: unknown = null;
+      let isFormula = false;
+      const formulas = taxBaseFormulas.has(header) ? taxBaseFormulas : retBaseFormulas.has(header) ? retBaseFormulas : null;
+      if (formulas) {
+        const xml = findValueInDocument(doc, header);
+        if (xml !== null && xml !== undefined && xml !== 0 && xml !== false) value = xml;
+        else {
+          const key = formulas.get(header)!;
+          const src = headerMap.get(key);
+          if (src !== undefined) [value, isFormula] = this.createBaseFormula(key, src, rowIdx);
+          else value = 0;
+        }
+      } else {
+        value = findValueInDocument(doc, header);
+        if (value === null || value === undefined) value = monetary ? 0 : "";
+      }
+
+      if (DATE_COLUMNS.has(header) && truthy(value)) {
+        value = parseDateValue(pyStr(value)) ?? pyStr(value);
+      } else if (monetary && typeof value === "string" && value) {
+        value = pyFloat(value.replace(/,/g, "")) ?? 0;
+      } else if (!isFormula && !isNumber(value)) {
+        value = value === null || value === undefined ? "" : pyStr(value);
+      }
+      if (header === "Diferencia") value = truthy(doc["Diferencia"]) ? pyFloat(doc["Diferencia"]) ?? 0 : 0.0;
+
+      const isHighlight = this.registry.has(`highlight_${section}`) && isNumber(value) && Number(value) !== 0;
+      const isCurrency = monetary && (isNumber(value) || isFormula);
+      const isDate = DATE_COLUMNS.has(header) && value instanceof PyDate;
+      const fmt = this.registry.getRowFormat(
+        section, isOdd, isCurrency, hasAlert, isHighlight, aiuIndices.has(colIdx + 1), isNoteRow, rowColor, isDate, alertSource,
+      );
+
+      if (isFormula && typeof value === "string") {
+        ws.writeFormula(rowIdx, colIdx, value, fmt);
+      } else if (header === "CUFE/CUDE" && truthy(docId)) {
+        const rt = isOdd ? "odd" : "even";
+        let linkFmt: SpecFormat | undefined;
+        if (hasAlert) {
+          linkFmt =
+            alertSource === "system"
+              ? this.registry.getFormat(`hyperlink_warning_${rt}`)
+              : this.registry.getFormat(`hyperlink_alert_${hasAlert}_${rt}`);
+          linkFmt = linkFmt ?? this.registry.getFormat(`hyperlink_${rt}`);
+        } else {
+          linkFmt = this.registry.getFormat(`hyperlink_${rt}`) ?? this.registry.getFormat("hyperlink");
+        }
+        ws.writeUrl(rowIdx, colIdx, `https://app.autokufe.com/pdf/${pyStr(docId)}`, linkFmt, pyStr(docId));
+      } else {
+        ws.write(rowIdx, colIdx, value as CellValue, fmt);
+      }
+    });
+  }
+
   addTable(ws: SpecWorksheet, name: string, firstRow: number, lastRow: number, nCols: number, headers: string[], colOffset = 0): void {
     if (lastRow > firstRow) this.deferredTables.push({ ws, name, firstRow, lastRow, nCols, headers, colOffset });
   }
