@@ -226,13 +226,13 @@ export async function middleware(request: NextRequest) {
       }
     }
 
-    // Regular app access - redirect root to dashboard
+    // Regular app access - redirect root to the clients page
     // BUT: In staging, "/" shows landing page (handled by page.tsx), no redirect
     const isAppDomainProduction = hostname.includes(APP_DOMAIN)
     if (!isAdminAccess && pathname === '/' && isAppDomainProduction) {
       const url = request.nextUrl.clone()
-      url.pathname = '/dashboard'
-      console.log('↪️ [REDIRECT] app.autokufe.com/ → /dashboard')
+      url.pathname = '/clientes'
+      console.log('↪️ [REDIRECT] app.autokufe.com/ → /clientes')
       return NextResponse.redirect(url, 302)
     }
   }

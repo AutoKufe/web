@@ -48,7 +48,7 @@ export default function UpdatePasswordPage() {
 
     setSuccess(true);
     setTimeout(() => {
-      router.push("/dashboard");
+      router.push("/clientes");
       router.refresh();
     }, 2000);
   };

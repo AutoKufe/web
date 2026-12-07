@@ -133,7 +133,7 @@ function MonthDetail({
   } else if (month.status === 'bajando') {
     body = <p>Hay una descarga en curso que cubre {name}.</p>
     action = (
-      <Link className="ak-ghost" href="/descargas">
+      <Link className="ak-ghost" href="/clientes">
         Ver progreso
       </Link>
     )

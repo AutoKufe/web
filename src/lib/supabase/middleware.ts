@@ -34,6 +34,7 @@ export async function updateSession(request: NextRequest) {
 
   // Protected routes - redirect to login if no user
   const isAuthRoute = request.nextUrl.pathname.startsWith('/dashboard') ||
+                      request.nextUrl.pathname.startsWith('/clientes') ||
                       request.nextUrl.pathname.startsWith('/entidades') ||
                       request.nextUrl.pathname.startsWith('/trabajos')
 
@@ -55,7 +56,7 @@ export async function updateSession(request: NextRequest) {
 
   if (isPublicAuthRoute && user) {
     const url = request.nextUrl.clone()
-    url.pathname = '/dashboard'
+    url.pathname = '/clientes'
     return NextResponse.redirect(url)
   }
 
