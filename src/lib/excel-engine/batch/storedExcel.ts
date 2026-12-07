@@ -2,6 +2,7 @@
 // raw_excel_cache.order_listing_columns): the workbook spec v1 from GET /entities/{id}/excel-data.
 import { DEFAULT_TEXT } from "../config/constants";
 import { FIELDS } from "../config/fieldNames";
+import { processPayrollsWithCorrections, type VoidedPayrollGroup } from "../docs/data/processor/payroll";
 import { type ListingDocInfo, pandasCellStr, processExcel } from "../excel/reader";
 import { PyDate } from "../excel/spec";
 import { extractListadoData, type ListingRow, organizeExcelData } from "../reports/generator";
@@ -190,11 +191,6 @@ function overlayJobFields(record: Doc, listing: Partial<ListingDocInfo>, start: 
   return out;
 }
 
-/** Part C stub: docs/data/processor/payroll.py process_payrolls_with_corrections (no pairing yet). */
-export function processPayrollsWithCorrections(payrolls: Map<string, Doc>): [Map<string, Doc>, Doc[]] {
-  return [payrolls, []];
-}
-
 function parseDay(s: string): PyDate {
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s);
   if (!m) throw new Error(`Invalid date '${s}', expected YYYY-MM-DD`);
@@ -237,7 +233,7 @@ export function buildWorkbookSpec(excelData: ExcelData, params: WorkbookParams):
   const invoices = new Map<string, Doc>();
   const notes = new Map<string, Doc>();
   let payrolls = new Map<string, Doc>();
-  let voidedPayrolls: Doc[] = [];
+  let voidedPayrolls: VoidedPayrollGroup[] = [];
   for (const id of pending.keys()) {
     const data = overlayJobFields(records.get(id.toLowerCase())!, infoDocs.get(id) ?? {}, start, end);
     const tag = data.doc_type_tag ?? "";
@@ -246,7 +242,11 @@ export function buildWorkbookSpec(excelData: ExcelData, params: WorkbookParams):
     else if (NOTE_TAGS.includes(tag as string)) notes.set(docId, data);
     else if (tag === "Invoice") invoices.set(docId, data);
   }
-  if (payrolls.size) [payrolls, voidedPayrolls] = processPayrollsWithCorrections(payrolls);
+  if (payrolls.size) {
+    const [remaining, voided] = processPayrollsWithCorrections(payrolls);
+    payrolls = remaining as Map<string, Doc>;
+    voidedPayrolls = voided;
+  }
 
   const split = { fe: new Map<string, Doc>(), fr: new Map<string, Doc>(), ne: new Map<string, Doc>(), nr: new Map<string, Doc>() };
   for (const [source, kind] of [[invoices, "f"], [notes, "n"]] as const) {
