@@ -5,7 +5,6 @@ import Link from 'next/link'
 import { useParams, useRouter } from 'next/navigation'
 import { toast } from 'sonner'
 import { CoverageLegend, TestDataChip } from '@/components/ak'
-import { SpreadsheetWindow } from '@/components/ak/spreadsheet-window'
 import {
   isRunning,
   useAllJobs,
@@ -327,7 +326,6 @@ export default function ClientePage() {
   const rename = useRenameClient()
 
   const [selected, setSelected] = useState<string | null>(null)
-  const [openJob, setOpenJob] = useState<{ id: string; name: string } | null>(null)
   const [renaming, setRenaming] = useState(false)
   const [newName, setNewName] = useState('')
 
@@ -393,7 +391,6 @@ export default function ClientePage() {
   const closedComplete = months.filter((m) => m.status === 'completo').length
   const closedMonths = months.filter((m) => m.status !== 'mes_abierto').length
   const selectedMonth = months.find((m) => m.month === selected) || null
-  const excels = clientJobs.filter((j) => j.status === 'completed')
 
   return (
     <section>
@@ -545,7 +542,7 @@ export default function ClientePage() {
         )}
       </div>
 
-      <div className="ak-two">
+      <div style={{ marginTop: 34, maxWidth: 560 }}>
         <div>
           <h2 className="ak-h2">Listados subidos</h2>
           <table className="ak-tbl">
@@ -581,55 +578,6 @@ export default function ClientePage() {
             </tbody>
           </table>
         </div>
-        <div>
-          <h2 className="ak-h2">Excel de este cliente</h2>
-          <table className="ak-tbl">
-            <thead>
-              <tr>
-                <th>Archivo</th>
-                <th>Generado</th>
-                <th />
-              </tr>
-            </thead>
-            <tbody>
-              {excels.length === 0 ? (
-                <tr>
-                  <td colSpan={3} style={{ color: 'var(--mute)', fontSize: 14 }}>
-                    Aún no hay Excel. Genera uno con lo que ya está guardado.
-                  </td>
-                </tr>
-              ) : (
-                excels.map((j) => {
-                  const d = describeJob(j, clients)
-                  return (
-                    <tr key={j.id}>
-                      <td>
-                        <span className="ak-mono" style={{ fontSize: 13 }}>
-                          {j.job_name}.xlsx
-                        </span>
-                        <span className="sub">
-                          {formatNumber(d.done)} documentos · {j.start_date} a {j.end_date}
-                        </span>
-                      </td>
-                      <td className="ak-mono" style={{ fontSize: 13 }}>
-                        {formatDate(j.completed_at || j.created_at)}
-                      </td>
-                      <td style={{ whiteSpace: 'nowrap' }}>
-                        <button
-                          className="ak-link"
-                          type="button"
-                          onClick={() => setOpenJob({ id: j.id, name: `${j.job_name}.xlsx` })}
-                        >
-                          Abrir
-                        </button>
-                      </td>
-                    </tr>
-                  )
-                })
-              )}
-            </tbody>
-          </table>
-        </div>
       </div>
 
       <TaxConfig entityId={client.id} />
@@ -640,14 +588,6 @@ export default function ClientePage() {
         </button>
       </p>
 
-      {openJob ? (
-        <SpreadsheetWindow
-          jobId={openJob.id}
-          fileName={openJob.name}
-          startBig
-          onClose={() => setOpenJob(null)}
-        />
-      ) : null}
     </section>
   )
 }

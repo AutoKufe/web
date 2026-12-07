@@ -309,7 +309,7 @@ export function SheetGridTable({
   computed?: Map<string, ComputedCell>;
   selected?: { r: number; c: number } | null;
   onSelect?: (at: { r: number; c: number }) => void;
-  gridRef?: React.Ref<HTMLDivElement>;
+  gridRef?: React.RefObject<HTMLDivElement | null>;
 }) {
   const widths = sheet.colWidths;
   const tableWidth = widths ? widths.reduce((a, b) => a + b, 0) + 38 : undefined;
@@ -321,25 +321,28 @@ export function SheetGridTable({
   }
 
   const [viewport, setViewport] = useState({ top: 0, height: 900 });
-  const scrollerRef = useRef<HTMLDivElement | null>(null);
+  const ownRef = useRef<HTMLDivElement | null>(null);
+  const scrollerRef = gridRef ?? ownRef;
   const frame = useRef(0);
-  const setScroller = useCallback(
-    (node: HTMLDivElement | null) => {
-      scrollerRef.current = node;
-      if (typeof gridRef === "function") gridRef(node);
-      else if (gridRef) (gridRef as React.MutableRefObject<HTMLDivElement | null>).current = node;
-      if (node) setViewport({ top: node.scrollTop, height: node.clientHeight || 900 });
-    },
-    [gridRef],
-  );
-  const onScroll = useCallback(() => {
+  const onScroll = (event: React.UIEvent<HTMLDivElement>) => {
+    const node = event.currentTarget;
     if (frame.current) return;
     frame.current = requestAnimationFrame(() => {
       frame.current = 0;
-      const node = scrollerRef.current;
-      if (node) setViewport({ top: node.scrollTop, height: node.clientHeight || 900 });
+      setViewport({ top: node.scrollTop, height: node.clientHeight || 900 });
     });
-  }, []);
+  };
+  // The grid's height changes with the full-screen view; observing it also
+  // gives the first measurement.
+  useEffect(() => {
+    const node = scrollerRef.current;
+    if (!node || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() =>
+      setViewport({ top: node.scrollTop, height: node.clientHeight || 900 }),
+    );
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [scrollerRef]);
   useEffect(() => () => cancelAnimationFrame(frame.current), []);
 
   const spans = useMemo(() => rowSpans(sheet), [sheet]);
@@ -416,7 +419,7 @@ export function SheetGridTable({
     ) : null;
 
   return (
-    <div className="grid" ref={setScroller} onScroll={onScroll}>
+    <div className="grid" ref={scrollerRef} onScroll={onScroll}>
       {/* "grid" is also Tailwind's display:grid, which would stretch a short
           sheet's rows to fill the window; alignSelf keeps rows at their height. */}
       <table
