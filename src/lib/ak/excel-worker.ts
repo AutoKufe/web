@@ -119,16 +119,12 @@ async function paint(request: Extract<WorkerRequest, { type: "paint" }>) {
     if (!lastSpec || lastSpec.buildId !== request.buildId) {
       throw new Error("the workbook to download is no longer the one shown");
     }
-    const imported = (await import("exceljs")) as typeof import("exceljs") & {
-      default?: typeof import("exceljs");
-    };
-    const ExcelJS = imported.default ?? imported;
     const { paintSpec } = await import("@/lib/excel-engine/paint");
     const painted: ArrayBuffer | ArrayBufferView = await paintSpec(
-      ExcelJS,
+      null,
       lastSpec.spec as Parameters<typeof paintSpec>[1],
     );
-    // ExcelJS returns a Uint8Array view in the browser; transfer an exact ArrayBuffer.
+    // A typed-array view is copied into an exact ArrayBuffer so it can be transferred.
     const buffer = ArrayBuffer.isView(painted)
       ? (painted.buffer.slice(painted.byteOffset, painted.byteOffset + painted.byteLength) as ArrayBuffer)
       : painted;
