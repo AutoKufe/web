@@ -609,6 +609,14 @@ function matchesCriterion(value: CellValue, criterion: Criterion): boolean {
 // Evaluator
 // ---------------------------------------------------------------------------
 
+/** A range's values, plus the "=" indexes built over them on demand. */
+interface RangeData {
+  values: (CellValue | ExcelError)[];
+  hasError: boolean;
+  numbers?: Map<number, number[]>;
+  texts?: Map<string, number[]>;
+}
+
 export interface Evaluator {
   /**
    * The value of the formula in `sheet`!(row, col), 0-based, or undefined when
@@ -629,6 +637,8 @@ export function createEvaluator(source: EvalSource): Evaluator {
   const parsed = new Map<string, Node>();
   const memo = new Map<string, Value>();
   const computing = new Set<string>();
+  const ranges = new Map<string, RangeData>();
+  let circularHits = 0;
   let reason: string | undefined;
 
   const key = (sheet: string, row: number, col: number) => `${sheet.toUpperCase()}!${row}:${col}`;
@@ -653,7 +663,10 @@ export function createEvaluator(source: EvalSource): Evaluator {
     const k = key(g.name, row, col);
     const cached = memo.get(k);
     if (cached !== undefined) return isRange(cached) ? REF_ERROR : cached;
-    if (computing.has(k)) return REF_ERROR; // circular reference
+    if (computing.has(k)) {
+      circularHits++;
+      return REF_ERROR; // circular reference
+    }
     computing.add(k);
     try {
       const value = reduce(evalNode(parseFormula(cell.formula), g.name, row));
@@ -741,12 +754,76 @@ export function createEvaluator(source: EvalSource): Evaluator {
     return { kind: "range", sheet: table.sheet, r1, c1, r2, c2 };
   }
 
-  function rangeCells(range: RangeValue): (CellValue | ExcelError)[] {
-    const out: (CellValue | ExcelError)[] = [];
+  /**
+   * A range's values, read once per evaluator: the workbook does not change
+   * while it is evaluated, and the preview's formulas sum the same table
+   * columns hundreds of times.
+   */
+  function rangeData(range: RangeValue): RangeData {
+    const g = grid(range.sheet);
+    const k = `${g ? g.name.toUpperCase() : range.sheet.toUpperCase()}!${range.r1}:${range.c1}:${range.r2}:${range.c2}`;
+    const hit = ranges.get(k);
+    if (hit) return hit;
+    const before = circularHits;
+    const values: (CellValue | ExcelError)[] = [];
+    let hasError = false;
     for (let r = range.r1; r <= range.r2; r++) {
-      for (let c = range.c1; c <= range.c2; c++) out.push(cellValue(range.sheet, r, c));
+      const row = g?.cells[r];
+      for (let c = range.c1; c <= range.c2; c++) {
+        let v: CellValue | ExcelError;
+        if (!g) v = REF_ERROR;
+        else {
+          const cell = row?.[c];
+          if (!cell) v = null;
+          else if (cell.formula === undefined) v = cell.error ? new ExcelError(cell.error) : cell.value;
+          else v = cellValue(g.name, r, c);
+        }
+        if (isError(v)) hasError = true;
+        values.push(v);
+      }
     }
-    return out;
+    const data: RangeData = { values, hasError };
+    // A range read through a circular reference holds a #REF! that is only
+    // right for the formula being computed: it is not kept.
+    if (circularHits === before) ranges.set(k, data);
+    return data;
+  }
+
+  function rangeCells(range: RangeValue): (CellValue | ExcelError)[] {
+    return rangeData(range).values;
+  }
+
+  /**
+   * The positions in `data` an "=" criterion matches, through an index built
+   * on the range's first use: the same cells matchesCriterion would accept.
+   */
+  function equalMatches(data: RangeData, criterion: Criterion): number[] {
+    if (criterion.number !== undefined) {
+      if (!data.numbers) {
+        const index = new Map<number, number[]>();
+        data.values.forEach((v, i) => {
+          const n = typeof v === "number" ? v : typeof v === "string" ? textAsNumber(v) : undefined;
+          if (n === undefined) return;
+          const list = index.get(n);
+          if (list) list.push(i);
+          else index.set(n, [i]);
+        });
+        data.numbers = index;
+      }
+      return data.numbers.get(criterion.number) ?? [];
+    }
+    if (!data.texts) {
+      const index = new Map<string, number[]>();
+      data.values.forEach((v, i) => {
+        if (typeof v !== "string" && typeof v !== "boolean") return;
+        const key = toText(v).toUpperCase();
+        const list = index.get(key);
+        if (list) list.push(i);
+        else index.set(key, [i]);
+      });
+      data.texts = index;
+    }
+    return data.texts.get((criterion.text ?? "").toUpperCase()) ?? [];
   }
 
   function rangeSize(range: RangeValue): number {
@@ -784,8 +861,38 @@ export function createEvaluator(source: EvalSource): Evaluator {
     for (const p of pairs) {
       if (rangeSize(p.range) !== size) return VALUE_ERROR;
     }
-    const sumCells = count ? [] : rangeCells(sumRange);
-    const critCells = pairs.map((p) => rangeCells(p.range));
+    const sumData = count ? undefined : rangeData(sumRange);
+    const sumCells = sumData ? sumData.values : [];
+    const critData = pairs.map((p) => rangeData(p.range));
+    const critCells = critData.map((d) => d.values);
+
+    // With no error value in any range, the rows an "=" criterion picks
+    // through its index give the same total, in the same order, as the scan.
+    const indexed = pairs.findIndex(({ criterion: k }) =>
+      k.op === "=" &&
+      (k.number !== undefined ? Number.isFinite(k.number) : !!k.text && !k.pattern),
+    );
+    if (indexed >= 0 && !sumData?.hasError && !critData.some((d) => d.hasError)) {
+      let total = 0;
+      for (const i of equalMatches(critData[indexed], pairs[indexed].criterion)) {
+        let ok = true;
+        for (let p = 0; p < pairs.length; p++) {
+          if (p !== indexed && !matchesCriterion(critCells[p][i] as CellValue, pairs[p].criterion)) {
+            ok = false;
+            break;
+          }
+        }
+        if (!ok) continue;
+        if (count) {
+          total += 1;
+          continue;
+        }
+        const cell = sumCells[i];
+        if (typeof cell === "number") total += cell;
+      }
+      return total;
+    }
+
     let total = 0;
     for (let i = 0; i < size; i++) {
       let ok = true;
