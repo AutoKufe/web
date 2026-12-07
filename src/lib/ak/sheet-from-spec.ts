@@ -204,11 +204,16 @@ interface Written {
   link?: { url: string; text: string };
 }
 
+/** A cell position as one number, so per-cell lookups allocate no key string. */
+const MAX_COLUMNS = 16384;
+const pos = (r: number, c: number) => r * MAX_COLUMNS + c;
+
 interface SpecSheetData {
   name: string;
-  rows: Map<number, Map<number, Written>>;
-  /** Top-left corner of the merge covering a cell, keyed "r:c" (covered cells only). */
-  masters: Map<string, { row: number; col: number }>;
+  /** rows[r][c], 0-based; holes where nothing was written. */
+  rows: Written[][];
+  /** Top-left corner of the merge covering a cell, keyed by `pos` (covered cells only). */
+  masters: Map<number, { row: number; col: number }>;
   rowCount: number;
   columnCount: number;
   heights: Map<number, number>;
@@ -223,23 +228,33 @@ function readSheet(
   dateFormat: CellFormat,
   linkFormat: CellFormat,
 ): SpecSheetData {
-  const rows = new Map<number, Map<number, Written>>();
+  const rows: Written[][] = [];
   const put = (r: number, c: number, w: Written) => {
-    let row = rows.get(r);
-    if (!row) rows.set(r, (row = new Map()));
-    row.set(c, w);
+    (rows[r] ??= [])[c] = w;
   };
+  const has = (r: number, c: number) => rows[r]?.[c] !== undefined;
   const fmtOf = (id: number | null) => (id === null || id === undefined ? undefined : formats[id]);
 
-  const index = new Map<string, SpecCell>();
-  for (const cell of sheet.cells) index.set(`${cell[0]}:${cell[1]}`, cell);
+  // The spec cell at each table header and link position; the last one written wins.
+  const wanted = new Set<number>();
+  for (const [r1, c1, , c2] of sheet.tables) {
+    for (let c = c1; c <= c2; c++) wanted.add(pos(r1, c));
+  }
+  for (const [row, col] of sheet.links) wanted.add(pos(row, col));
+  const index = new Map<number, SpecCell>();
+  if (wanted.size) {
+    for (const cell of sheet.cells) {
+      const k = pos(cell[0], cell[1]);
+      if (wanted.has(k)) index.set(k, cell);
+    }
+  }
 
   // Order matches Core's painter: table headers, merges, cells, links.
   const tables: TableDef[] = [];
   for (const [r1, c1, r2, c2, name] of sheet.tables) {
     const headers: string[] = [];
     for (let c = c1; c <= c2; c++) {
-      const header = index.get(`${r1}:${c}`);
+      const header = index.get(pos(r1, c));
       const text = header ? pyStr(header[3]) : "None";
       headers.push(text);
       put(r1, c, { kind: "s", value: text, fmt: undefined });
@@ -280,7 +295,7 @@ function readSheet(
   }
 
   for (const [row, col, url, text] of sheet.links) {
-    const cell = index.get(`${row}:${col}`);
+    const cell = index.get(pos(row, col));
     put(row, col, {
       kind: "s",
       value: text ?? url,
@@ -290,16 +305,16 @@ function readSheet(
   }
 
   // ExcelJS creates every cell of a merged range when it loads the merge.
-  const masters = new Map<string, { row: number; col: number }>();
+  const masters = new Map<number, { row: number; col: number }>();
   for (const [r1, c1, r2, c2] of sheet.merges) {
     for (let r = r1; r <= r2; r++) {
       for (let c = c1; c <= c2; c++) {
         if (r === r1 && c === c1) {
-          if (!rows.get(r)?.has(c)) put(r, c, { kind: "blank", value: null, fmt: undefined });
+          if (!has(r, c)) put(r, c, { kind: "blank", value: null, fmt: undefined });
           continue;
         }
-        masters.set(`${r}:${c}`, { row: r1, col: c1 });
-        if (!rows.get(r)?.has(c)) put(r, c, { kind: "blank", value: null, fmt: undefined });
+        masters.set(pos(r, c), { row: r1, col: c1 });
+        if (!has(r, c)) put(r, c, { kind: "blank", value: null, fmt: undefined });
       }
     }
   }
@@ -315,14 +330,16 @@ function readSheet(
   let rowCount = 0;
   for (const r of heights.keys()) rowCount = Math.max(rowCount, r + 1);
   let columnCount = 0;
-  for (const [r, row] of rows) {
-    if (row.size === 0) continue;
+  for (let r = 0; r < rows.length; r++) {
+    const row = rows[r];
+    if (!row) continue;
     rowCount = Math.max(rowCount, r + 1);
-    let width = 0;
+    // A row array's length is one past the last column written in it.
+    const width = row.length;
     let hasValues = false;
-    for (const [c, w] of row) {
-      width = Math.max(width, c + 1);
-      if (w.kind !== "blank" || masters.has(`${r}:${c}`)) hasValues = true;
+    for (let c = 0; c < width && !hasValues; c++) {
+      const w = row[c];
+      if (w && (w.kind !== "blank" || masters.has(pos(r, c)))) hasValues = true;
     }
     if (hasValues) columnCount = Math.max(columnCount, width);
   }
@@ -358,7 +375,7 @@ function sourceCell(data: SpecSheetData, r: number, c: number, w: Written): Sour
     border: style.border,
     alignment: style.alignment,
   };
-  const master = data.masters.get(`${r}:${c}`);
+  const master = data.masters.get(pos(r, c));
   if (master) return { kind: "merge", master, ...base };
   switch (w.kind) {
     case "blank":
@@ -395,7 +412,7 @@ function sheetSource(data: SpecSheetData): SheetSource {
     cell(r, c) {
       const key = `${r}:${c}`;
       if (cache.has(key)) return cache.get(key);
-      const w = data.rows.get(r)?.get(c);
+      const w = data.rows[r]?.[c];
       const out = w ? sourceCell(data, r, c, w) : undefined;
       cache.set(key, out);
       return out;
@@ -441,19 +458,29 @@ export function previewFromSpec(spec: PreviewSpec): { sheets: Sheet[]; evalSourc
   const data = readSpec(spec);
   const sheets = data.map((d) => renderSheet(sheetSource(d)));
 
+  // A sheet's full grid is built the first time a formula reads it: most
+  // formulas read one or two tables, never the listing.
   const grids: SheetGrid[] = data.map((d) => {
-    const cells: (GridCell | undefined)[][] = [];
-    for (let r = 0; r < d.rowCount; r++) {
-      const row = d.rows.get(r);
-      const out: (GridCell | undefined)[] = [];
-      if (row) {
-        for (let c = 0; c < d.columnCount; c++) {
-          out.push(gridCell(row.get(c), d.masters.has(`${r}:${c}`)));
+    let cells: (GridCell | undefined)[][] | undefined;
+    return {
+      name: d.name,
+      get cells() {
+        if (!cells) {
+          cells = [];
+          for (let r = 0; r < d.rowCount; r++) {
+            const row = d.rows[r];
+            const out: (GridCell | undefined)[] = [];
+            if (row) {
+              for (let c = 0; c < d.columnCount; c++) {
+                out.push(gridCell(row[c], d.masters.has(pos(r, c))));
+              }
+            }
+            cells.push(out);
+          }
         }
-      }
-      cells.push(out);
-    }
-    return { name: d.name, cells };
+        return cells;
+      },
+    };
   });
   return { sheets, evalSource: { sheets: grids, tables: data.flatMap((d) => d.tables) } };
 }
