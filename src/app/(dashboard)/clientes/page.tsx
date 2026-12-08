@@ -38,18 +38,29 @@ const SORTS: { value: ClientSort; label: string }[] = [
 
 function DownloadProgress({ row }: { row: ClientListRow }) {
   const a = row.active!
+  const waitingOnly = a.count === 0
+  const listings = a.count + a.waiting
+  const waitLabel =
+    a.waiting > 0 ? (waitingOnly ? null : `+${a.waiting} en espera`) : null
   return (
     <div className="ak-crow-prog" data-testid="client-progress">
       <div className="t">
-        <span className="ak-run">Descargando · {a.percent} %</span>
+        <span className="ak-run">
+          {waitingOnly ? 'En espera' : `Descargando · ${a.percent} %`}
+        </span>
         {a.count > 1 ? <span className="n">{a.count} listados</span> : null}
+        {waitingOnly && listings > 1 ? <span className="n">{listings} listados</span> : null}
+        {waitLabel ? <span className="n">{waitLabel}</span> : null}
       </div>
-      <div className="ak-track">
-        <i style={{ width: `${a.percent}%` }} />
-      </div>
+      {waitingOnly ? null : (
+        <div className="ak-track">
+          <i style={{ width: `${a.percent}%` }} />
+        </div>
+      )}
       <div className="s">
-        {a.phase} · {formatCount(a.done)}
-        {a.total ? ` de ${formatCount(a.total)}` : ''} documentos ·{' '}
+        {waitingOnly ? 'Esperando que termine el listado anterior' : a.phase}
+        {waitingOnly ? '' : ` · ${formatCount(a.done)}${a.total ? ` de ${formatCount(a.total)}` : ''} documentos`}
+        {' · '}
         <Link
           href={`/trabajos/${a.newestJob.id}`}
           onClick={(e) => e.stopPropagation()}
