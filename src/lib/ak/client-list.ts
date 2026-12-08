@@ -22,8 +22,10 @@ export const ACTIVE_DOWNLOAD_STATUSES = new Set<string>([
 ]);
 
 export interface ActiveDownload {
-  /** Number of running jobs folded into this one progress. */
+  /** Number of running jobs folded into this one progress (0 when only queued jobs exist). */
   count: number;
+  /** Jobs waiting for this client's running job to finish (status "queued"). */
+  waiting: number;
   done: number;
   total: number;
   percent: number;
@@ -46,7 +48,17 @@ export type ClientFilter = "all" | "downloading" | "failed";
 
 function summarizeActive(jobs: ClientJob[], clients: Client[]): ActiveDownload {
   const byAge = [...jobs].sort((a, b) => (a.created_at < b.created_at ? -1 : 1));
-  const described = byAge.map((j) => describeJob(j, clients));
+  // A client runs one job at a time: "queued" jobs wait behind the running one and
+  // never enter the progress sum.
+  const running = byAge.filter((j) => j.status !== "queued");
+  const waiting = byAge.length - running.length;
+  const newestJob = byAge[byAge.length - 1];
+
+  if (running.length === 0) {
+    return { count: 0, waiting, done: 0, total: 0, percent: 0, phase: "En espera", newestJob };
+  }
+
+  const described = running.map((j) => describeJob(j, clients));
   const done = described.reduce((a, d) => a + d.done, 0);
   const total = described.reduce((a, d) => a + d.total, 0);
   const percent =
@@ -54,12 +66,13 @@ function summarizeActive(jobs: ClientJob[], clients: Client[]): ActiveDownload {
       ? Math.min(99, Math.round((done / total) * 100))
       : Math.round(described.reduce((a, d) => a + d.percent, 0) / described.length);
   return {
-    count: jobs.length,
+    count: running.length,
+    waiting,
     done,
     total,
     percent,
     phase: described[0].phase,
-    newestJob: byAge[byAge.length - 1],
+    newestJob: running.length === 1 ? running[0] : newestJob,
   };
 }
 
