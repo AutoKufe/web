@@ -6,6 +6,7 @@ import Link from 'next/link'
 import { useAuth } from '@/lib/auth/context'
 import { useClients, useSubscription } from '@/lib/query'
 import { NotificationBell } from '@/components/notification-bell'
+import { NavProgress } from '@/components/nav/nav-progress'
 
 function DashboardContent({ children }: { children: React.ReactNode }) {
   const { user, loading, signOut } = useAuth()
@@ -39,6 +40,7 @@ function DashboardContent({ children }: { children: React.ReactNode }) {
 
   return (
     <div className="ak" style={{ minHeight: '100vh', background: 'var(--paper)' }}>
+      <NavProgress />
       <header className="ak-bar">
         <div className="in">
           <Link className="ak-brand" href="/clientes">

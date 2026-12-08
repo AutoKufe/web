@@ -28,6 +28,7 @@ import {
   statusTitle,
   type CoverageMonth,
 } from '@/lib/ak/coverage'
+import { startNavProgress } from '@/components/nav/nav-progress'
 import {
   RUNNING_STATUSES,
   describeJob,
@@ -583,7 +584,7 @@ export default function ClientePage() {
       <TaxConfig entityId={client.id} />
 
       <p style={{ marginTop: 30 }}>
-        <button className="ak-link" type="button" onClick={() => router.push('/clientes')}>
+        <button className="ak-link" type="button" onClick={() => { startNavProgress('/clientes'); router.push('/clientes') }}>
           ← Volver a clientes
         </button>
       </p>
