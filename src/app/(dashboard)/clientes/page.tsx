@@ -29,6 +29,7 @@ import {
   type ClientListRow,
   type ClientSort,
 } from '@/lib/ak/client-list'
+import { startNavProgress } from '@/components/nav/nav-progress'
 
 const PAGE_SIZE = 25
 
@@ -193,7 +194,10 @@ function ClientRow({ row, year }: { row: ClientListRow; year: number }) {
   const open = (newTab: boolean) => {
     if (!href) return
     if (newTab) window.open(href, '_blank', 'noopener')
-    else router.push(href)
+    else {
+      startNavProgress(href)
+      router.push(href)
+    }
   }
 
   return (
@@ -234,6 +238,7 @@ function ClientRow({ row, year }: { row: ClientListRow; year: number }) {
             }
           : undefined
       }
+      onMouseEnter={href ? () => router.prefetch(href) : undefined}
       data-client={client.display_name}
       data-state={row.active ? 'downloading' : row.failed ? 'failed' : 'idle'}
     >
@@ -390,7 +395,12 @@ function ClientesInner() {
       name: text,
       value: '',
       tone: p.finished && !active ? 'ok' : 'go',
-      onClick: p.code ? () => router.push(`/clientes/${p.code}`) : undefined,
+      onClick: p.code
+        ? () => {
+            startNavProgress(`/clientes/${p.code}`)
+            router.push(`/clientes/${p.code}`)
+          }
+        : undefined,
     }
   })
 
