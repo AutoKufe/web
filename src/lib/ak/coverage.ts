@@ -7,6 +7,7 @@
 export type CoverageStatus =
   | "completo"
   | "parcial"
+  | "nada"
   | "listado_viejo"
   | "sin_listado"
   | "mes_abierto"
@@ -71,6 +72,7 @@ export const MONTHS_LONG = [
 export const STATUS_LABEL: Record<CoverageStatus, string> = {
   completo: "completo",
   parcial: "parcial",
+  nada: "no se bajó nada",
   listado_viejo: "listado viejo",
   sin_listado: "sin listado",
   mes_abierto: "mes sin cerrar",
@@ -80,11 +82,24 @@ export const STATUS_LABEL: Record<CoverageStatus, string> = {
 export const LEGEND: Array<[CoverageStatus, string]> = [
   ["completo", "completo"],
   ["parcial", "parcial (n de m)"],
+  ["nada", "no se bajó nada"],
   ["listado_viejo", "listado viejo"],
   ["bajando", "bajando ahora"],
   ["sin_listado", "sin listado"],
   ["mes_abierto", "mes sin cerrar"],
 ];
+
+/**
+ * The status the UI shows for a month. The backend reports any month with
+ * fewer documents stored than listed as "parcial"; one with none stored at
+ * all is its own state ("nada"), so "parcial" always means some arrived.
+ */
+export function classifyMonth(
+  m: Pick<CoverageMonth, "status" | "stored" | "expected">,
+): CoverageStatus {
+  if (m.status === "parcial" && m.stored === 0 && m.expected > 0) return "nada";
+  return m.status;
+}
 
 export function monthIndex(month: string): number {
   return parseInt(month.slice(5, 7), 10) - 1;
@@ -105,6 +120,8 @@ export function shortCell(m: CoverageMonth): string {
       return "✓";
     case "parcial":
       return `${m.stored}`;
+    case "nada":
+      return "0";
     case "listado_viejo":
       return "viejo";
     case "bajando":
@@ -118,7 +135,8 @@ export function shortCell(m: CoverageMonth): string {
 
 export function statusTitle(m: CoverageMonth): string {
   const base = `${monthLongLabel(m.month)}: ${STATUS_LABEL[m.status]}`;
-  if (m.status === "parcial") return `${base} ${m.stored} de ${m.expected}`;
+  if (m.status === "parcial" || m.status === "nada")
+    return `${base} (${m.stored} de ${m.expected})`;
   return base;
 }
 

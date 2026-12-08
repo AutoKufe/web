@@ -108,6 +108,24 @@ function MonthDetail({
         Subir listado de nuevo
       </Link>
     )
+  } else if (month.status === 'nada') {
+    body = (
+      <>
+        <p>
+          <b>0 de {formatNumber(month.expected)}</b> documentos de {name} están
+          guardados: no se pudo bajar ninguno del portal.
+        </p>
+        <div className="ak-how">
+          Vuelve a subir el listado de {name}: se intenta bajar todo de nuevo, y lo que
+          ya quede guardado no se repite ni se vuelve a cobrar.
+        </div>
+      </>
+    )
+    action = (
+      <Link className="ak-cta" href={`/descargar-documentos?cliente=${code}`}>
+        Subir listado de nuevo
+      </Link>
+    )
   } else if (month.status === 'listado_viejo') {
     body = (
       <>
@@ -359,7 +377,8 @@ export default function ClientePage() {
   useEffect(() => {
     if (!selected && months.length) {
       const attention = months.find(
-        (m) => m.status === 'listado_viejo' || m.status === 'parcial',
+        (m) =>
+          m.status === 'listado_viejo' || m.status === 'parcial' || m.status === 'nada',
       )
       setSelected((attention || months[months.length - 1]).month)
     }

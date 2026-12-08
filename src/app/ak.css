@@ -480,6 +480,10 @@
   outline: 1.5px solid var(--coral);
   outline-offset: -1.5px;
 }
+.c-nada {
+  background: var(--coral);
+  color: #fff !important;
+}
 .c-listado_viejo {
   background: repeating-linear-gradient(135deg, #f6c9bd 0 4px, #fbe9e3 4px 8px);
   color: #8a2f1c !important;
