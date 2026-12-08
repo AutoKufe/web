@@ -37,6 +37,7 @@ import {
   computedKey,
   linkHref,
   readWorkbookStyled,
+  sheetFromRows,
   type Cell,
   type ComputedCell,
   type Sheet,
@@ -79,7 +80,7 @@ function parseWorkbookPlain(buffer: ArrayBuffer): Sheet[] {
     const ws = wb.Sheets[name];
     const ref = ws["!ref"];
     if (!ref) {
-      return { name, rows: [], cols: 0, truncatedRows: 0, truncatedCols: 0 };
+      return sheetFromRows({ name, cols: 0, truncatedRows: 0, truncatedCols: 0 }, []);
     }
     const range = XLSX.utils.decode_range(ref);
     const totalRows = range.e.r - range.s.r + 1;
@@ -119,13 +120,15 @@ function parseWorkbookPlain(buffer: ArrayBuffer): Sheet[] {
       rows.push(row);
     }
 
-    return {
-      name,
+    return sheetFromRows(
+      {
+        name,
+        cols: lastCol - range.s.c + 1,
+        truncatedRows: Math.max(0, totalRows - MAX_ROWS),
+        truncatedCols: Math.max(0, totalCols - MAX_COLS),
+      },
       rows,
-      cols: lastCol - range.s.c + 1,
-      truncatedRows: Math.max(0, totalRows - MAX_ROWS),
-      truncatedCols: Math.max(0, totalCols - MAX_COLS),
-    };
+    );
   });
 }
 
@@ -242,52 +245,57 @@ export function CellContent({
 
 const OVERSCAN_PX = 600;
 
+/** Top edge of every row in px from the sheet's top, plus its total height at index rowCount. */
+function rowOffsets(sheet: Sheet): Float64Array {
+  const n = sheet.rowCount;
+  const offsets = new Float64Array(n + 1);
+  for (let r = 0; r < n; r++) offsets[r + 1] = offsets[r] + (sheet.rowHeights?.[r] ?? 20);
+  return offsets;
+}
+
+/** The first row whose bottom edge is below `y`; rowCount when there is none. */
+function rowAt(offsets: Float64Array, y: number): number {
+  let lo = 0;
+  let hi = offsets.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (offsets[mid + 1] <= y) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+
 /**
  * The rows the grid renders: the frozen rows plus those near the viewport,
  * with the height of the rows left out above and below. A merged range that
  * crosses the window's edge is rendered whole, so its master cell is there.
  */
-function rowSpans(sheet: Sheet): [number, number][] {
-  const spans: [number, number][] = [];
-  sheet.rows.forEach((row, r) => {
-    for (const cell of row) {
-      if (cell.rowSpan && cell.rowSpan > 1) spans.push([r, r + cell.rowSpan - 1]);
-    }
-  });
-  return spans;
-}
-
 function visibleRows(
   sheet: Sheet,
-  spans: [number, number][],
+  offsets: Float64Array,
   frozen: number,
   scrollTop: number,
   viewHeight: number,
 ) {
-  const n = sheet.rows.length;
-  const height = (r: number) => sheet.rowHeights?.[r] ?? 20;
+  const n = sheet.rowCount;
   const top = Math.max(0, scrollTop - OVERSCAN_PX);
   const bottom = scrollTop + viewHeight + OVERSCAN_PX;
 
-  let y = 0;
-  for (let r = 0; r < frozen; r++) y += height(r);
-  let from = frozen;
-  while (from < n && y + height(from) < top) y += height(from++);
-  let to = from;
-  let end = y;
-  while (to < n && end < bottom) end += height(to++);
+  let from = Math.min(n, Math.max(frozen, rowAt(offsets, top)));
+  let to = Math.min(n, Math.max(from, rowAt(offsets, bottom) + 1));
 
   // Widen the window to whole merged ranges.
-  for (const [r, last] of spans) {
+  for (const [r, last] of sheet.rowSpans) {
     if (r < from && last >= from && r >= frozen) from = r;
-    if (r < to && last >= to) to = last + 1;
+    if (r < to && last >= to) to = Math.min(n, last + 1);
   }
 
-  let padTop = 0;
-  for (let r = frozen; r < from; r++) padTop += height(r);
-  let padBottom = 0;
-  for (let r = to; r < n; r++) padBottom += height(r);
-  return { from, to, padTop, padBottom };
+  return {
+    from,
+    to,
+    padTop: offsets[from] - offsets[frozen],
+    padBottom: offsets[n] - offsets[to],
+  };
 }
 
 /**
@@ -312,7 +320,10 @@ export function SheetGridTable({
   gridRef?: React.RefObject<HTMLDivElement | null>;
 }) {
   const widths = sheet.colWidths;
-  const tableWidth = widths ? widths.reduce((a, b) => a + b, 0) + 38 : undefined;
+  // Row-number gutter: 38px fits three digits; each further digit of the last
+  // row number adds 7px (12px tabular digits).
+  const gutter = 38 + Math.max(0, String(sheet.rowCount).length - 3) * 7;
+  const tableWidth = widths ? widths.reduce((a, b) => a + b, 0) + gutter : undefined;
   const frozen = sheet.frozenRows ?? 0;
   const frozenTop: number[] = [];
   for (let r = 0, top = LETTER_ROW_PX; r < frozen; r++) {
@@ -345,11 +356,15 @@ export function SheetGridTable({
   }, [scrollerRef]);
   useEffect(() => () => cancelAnimationFrame(frame.current), []);
 
-  const spans = useMemo(() => rowSpans(sheet), [sheet]);
+  const offsets = useMemo(() => rowOffsets(sheet), [sheet]);
   const { from, to, padTop, padBottom } = useMemo(
-    () => visibleRows(sheet, spans, frozen, viewport.top, viewport.height),
-    [sheet, spans, frozen, viewport.top, viewport.height],
+    () => visibleRows(sheet, offsets, frozen, viewport.top, viewport.height),
+    [sheet, offsets, frozen, viewport.top, viewport.height],
   );
+  const rows: number[] = [];
+  for (let r = 0; r < Math.min(frozen, sheet.rowCount); r++) rows.push(r);
+  const pinned = rows.length;
+  for (let r = from; r < to; r++) rows.push(r);
 
   const renderRow = (row: Cell[], r: number) => {
     const sticky: CSSProperties | undefined =
@@ -431,7 +446,7 @@ export function SheetGridTable({
       >
         {widths ? (
           <colgroup>
-            <col style={{ width: 38 }} />
+            <col style={{ width: gutter }} />
             {widths.map((w, c) => (
               <col key={c} style={{ width: w }} />
             ))}
@@ -439,7 +454,7 @@ export function SheetGridTable({
         ) : null}
         <thead>
           <tr className="cl">
-            <th className="rn" />
+            <th className="rn" style={{ width: gutter, minWidth: gutter }} />
             {Array.from({ length: sheet.cols }).map((_, c) => (
               <th key={c} style={widths ? { maxWidth: "none" } : undefined}>
                 {colLetter(c)}
@@ -448,9 +463,9 @@ export function SheetGridTable({
           </tr>
         </thead>
         <tbody>
-          {sheet.rows.slice(0, frozen).map((row, r) => renderRow(row, r))}
+          {rows.slice(0, pinned).map((r) => renderRow(sheet.row(r), r))}
           {spacer("pad-top", padTop)}
-          {sheet.rows.slice(from, to).map((row, i) => renderRow(row, from + i))}
+          {rows.slice(pinned).map((r) => renderRow(sheet.row(r), r))}
           {spacer("pad-bottom", padBottom)}
         </tbody>
       </table>
@@ -561,7 +576,7 @@ export function SpreadsheetWindow(props: Props) {
 
   const formulaBar = useMemo(() => {
     if (!sheet || !selected) return { ref: "A1", value: "" };
-    const cell = sheet.rows[selected.r]?.[selected.c];
+    const cell = selected.r < sheet.rowCount ? sheet.row(selected.r)[selected.c] : undefined;
     return {
       ref: `${colLetter(selected.c)}${selected.r + 1}`,
       value: cell?.formula || cell?.text || "",
@@ -618,7 +633,7 @@ export function SpreadsheetWindow(props: Props) {
         </div>
       );
     }
-    if (!sheet || sheet.rows.length === 0) {
+    if (!sheet || sheet.rowCount === 0) {
       return <div className="state">Esta hoja está vacía.</div>;
     }
     return (
@@ -632,9 +647,12 @@ export function SpreadsheetWindow(props: Props) {
     );
   };
 
-  const truncNote = sheet && (sheet.truncatedRows || sheet.truncatedCols)
+  // Only a job's file read here is capped; a workbook built on this page shows whole.
+  const truncNote = sheet?.truncatedRows
     ? `vista de las primeras ${MAX_ROWS} filas · descarga el archivo para verlo completo`
-    : "← cambia de hoja · desliza →";
+    : sheet?.truncatedCols
+      ? `vista de las primeras ${MAX_COLS} columnas · descarga el archivo para verlo completo`
+      : "← cambia de hoja · desliza →";
 
   const win = (
     <div

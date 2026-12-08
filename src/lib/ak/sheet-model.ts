@@ -27,9 +27,16 @@ import type { CellValue, EvalSource, GridCell, SheetGrid, TableDef } from "@/lib
 
 /** Above this the file is not parsed in the browser: it is offered as a download. */
 export const MAX_PARSE_BYTES = 15 * 1024 * 1024;
-/** Rendering caps, so a 20k-row sheet does not freeze the tab. */
+/**
+ * Caps of a job's file read with ExcelJS or SheetJS, where every shown cell is
+ * built up front. A workbook built in the browser has no cap: its rows are
+ * built as they scroll into view.
+ */
 export const MAX_ROWS = 400;
 export const MAX_COLS = 60;
+
+/** Rows of a lazily built sheet kept in memory; the grid shows a few dozen at a time. */
+const ROW_CACHE_SIZE = 500;
 
 /** Excel's default column width (characters) and row height (points). */
 const DEFAULT_COL_WIDTH = 8.43;
@@ -55,8 +62,13 @@ export interface Cell {
 
 export interface Sheet {
   name: string;
-  rows: Cell[][];
+  /** Rows the preview shows: all of the sheet's rows, less `truncatedRows`. */
+  rowCount: number;
   cols: number;
+  /** The cells of row `r` (0-based, below `rowCount`), built on first use. */
+  row(r: number): Cell[];
+  /** Merged ranges taller than one row, as [first row, last row]. */
+  rowSpans: [number, number][];
   truncatedRows: number;
   truncatedCols: number;
   /** Column widths in px; absent when the file gives no layout (SheetJS fallback). */
@@ -64,6 +76,20 @@ export interface Sheet {
   rowHeights?: number[];
   /** Rows frozen at the top of the sheet ("Inmovilizar paneles"). */
   frozenRows?: number;
+}
+
+/** A sheet whose cells are all built already. */
+export function sheetFromRows(
+  meta: Omit<Sheet, "rowCount" | "row" | "rowSpans">,
+  rows: Cell[][],
+): Sheet {
+  const rowSpans: [number, number][] = [];
+  rows.forEach((row, r) => {
+    for (const cell of row) {
+      if (cell.rowSpan && cell.rowSpan > 1) rowSpans.push([r, r + cell.rowSpan - 1]);
+    }
+  });
+  return { ...meta, rowCount: rows.length, row: (r) => rows[r] ?? [], rowSpans };
 }
 
 
@@ -678,34 +704,51 @@ export async function computeFormulaValues(
   sheets: Sheet[],
   source: EvalSource,
 ): Promise<{ values: Map<string, ComputedCell>; stats: FormulaStats[] }> {
+  const targets: FormulaTarget[] = [];
+  for (const sheet of sheets) {
+    for (let r = 0; r < sheet.rowCount; r++) {
+      const row = sheet.row(r);
+      for (let c = 0; c < row.length; c++) {
+        if (row[c].formula) targets.push({ sheet: sheet.name, r, c, numFmt: row[c].numFmt });
+      }
+    }
+  }
+  return computeFormulaTargets(targets, source);
+}
+
+/** A formula cell to compute, with the number format its value is shown in. */
+export interface FormulaTarget {
+  sheet: string;
+  r: number;
+  c: number;
+  numFmt?: string;
+}
+
+/** The value of each given formula cell; see computeFormulaValues. */
+export async function computeFormulaTargets(
+  targets: Iterable<FormulaTarget>,
+  source: EvalSource,
+): Promise<{ values: Map<string, ComputedCell>; stats: FormulaStats[] }> {
   const { createEvaluator } = await import("@/lib/ak/formula-eval");
   const evaluator = createEvaluator(source);
   const values = new Map<string, ComputedCell>();
-  const stats: FormulaStats[] = [];
   const reasons = new Map<string, number>();
+  const bySheet = new Map<string, FormulaStats>();
 
-  for (const sheet of sheets) {
-    let computed = 0;
-    let text = 0;
-    for (let r = 0; r < sheet.rows.length; r++) {
-      const row = sheet.rows[r];
-      for (let c = 0; c < row.length; c++) {
-        const cell = row[c];
-        if (!cell.formula) continue;
-        const value = evaluator.evaluate(sheet.name, r, c);
-        if (value === undefined) {
-          text++;
-          const reason = evaluator.lastReason() ?? "unknown";
-          reasons.set(reason, (reasons.get(reason) ?? 0) + 1);
-          continue;
-        }
-        const formatted = formatValue(value, cell.numFmt);
-        values.set(computedKey(sheet.name, r, c), formatted);
-        computed++;
-      }
+  for (const { sheet, r, c, numFmt } of targets) {
+    let stat = bySheet.get(sheet);
+    if (!stat) bySheet.set(sheet, (stat = { sheet, computed: 0, text: 0 }));
+    const value = evaluator.evaluate(sheet, r, c);
+    if (value === undefined) {
+      stat.text++;
+      const reason = evaluator.lastReason() ?? "unknown";
+      reasons.set(reason, (reasons.get(reason) ?? 0) + 1);
+      continue;
     }
-    if (computed || text) stats.push({ sheet: sheet.name, computed, text });
+    values.set(computedKey(sheet, r, c), formatValue(value, numFmt));
+    stat.computed++;
   }
+  const stats = [...bySheet.values()];
 
   if (stats.length) {
     console.debug(
@@ -742,32 +785,62 @@ export interface SheetSource {
   defaultRowHeight?: number;
   /** Rows above the frozen split, 0 when the sheet freezes none. */
   frozenRows: number;
+  /**
+   * The sheet's merged ranges as [first row, first col, last row, last col],
+   * 0-based, when the source knows them; otherwise they are found by scanning
+   * the shown cells.
+   */
+  merges?: [number, number, number, number][];
 }
 
-/** The capped, styled view of one sheet. */
-export function renderSheet(src: SheetSource): Sheet {
+export interface RenderOptions {
+  /** Rows and columns shown at most; the rest is counted as truncated. */
+  maxRows?: number;
+  maxCols?: number;
+  /** Build each row when it is first asked for, instead of all of them now. */
+  lazy?: boolean;
+}
+
+/**
+ * The styled view of one sheet. By default capped at MAX_ROWS x MAX_COLS and
+ * built at once (the source can then be dropped); `lazy` keeps the source and
+ * builds rows on demand, which is what lets an uncapped sheet open at once.
+ */
+export function renderSheet(src: SheetSource, options: RenderOptions = {}): Sheet {
+  const { maxRows = MAX_ROWS, maxCols = MAX_COLS, lazy = false } = options;
   const totalRows = src.rowCount;
   const totalCols = src.columnCount;
   if (totalRows === 0 || totalCols === 0) {
-    return { name: src.name, rows: [], cols: 0, truncatedRows: 0, truncatedCols: 0 };
+    return sheetFromRows({ name: src.name, cols: 0, truncatedRows: 0, truncatedCols: 0 }, []);
   }
-  const nRows = Math.min(totalRows, MAX_ROWS);
-  const nCols = Math.min(totalCols, MAX_COLS);
+  const nRows = Math.min(totalRows, maxRows);
+  const nCols = Math.min(totalCols, maxCols);
   const get = (r: number, c: number) => src.cell(r, c);
 
-  // Merged ranges, found through the cells they cover.
+  // Merged ranges, clipped to the shown area.
   const spans = new Map<string, { r: number; c: number; bottom: number; right: number }>();
-  for (let r = 0; r < nRows; r++) {
-    for (let c = 0; c < nCols; c++) {
-      const cell = get(r, c);
-      if (!cell || cell.kind !== "merge" || !cell.master) continue;
-      const mr = cell.master.row;
-      const mc = cell.master.col;
-      const key = `${mr}:${mc}`;
-      const span = spans.get(key) ?? { r: mr, c: mc, bottom: mr, right: mc };
-      span.bottom = Math.max(span.bottom, r);
-      span.right = Math.max(span.right, c);
-      spans.set(key, span);
+  if (src.merges) {
+    for (const [r1, c1, r2, c2] of src.merges) {
+      if (r1 >= nRows || c1 >= nCols) continue;
+      const bottom = Math.min(r2, nRows - 1);
+      const right = Math.min(c2, nCols - 1);
+      if (bottom === r1 && right === c1) continue;
+      spans.set(`${r1}:${c1}`, { r: r1, c: c1, bottom, right });
+    }
+  } else {
+    // Found through the cells they cover.
+    for (let r = 0; r < nRows; r++) {
+      for (let c = 0; c < nCols; c++) {
+        const cell = get(r, c);
+        if (!cell || cell.kind !== "merge" || !cell.master) continue;
+        const mr = cell.master.row;
+        const mc = cell.master.col;
+        const key = `${mr}:${mc}`;
+        const span = spans.get(key) ?? { r: mr, c: mc, bottom: mr, right: mc };
+        span.bottom = Math.max(span.bottom, r);
+        span.right = Math.max(span.right, c);
+        spans.set(key, span);
+      }
     }
   }
   const covered = new Set<string>();
@@ -786,16 +859,16 @@ export function renderSheet(src: SheetSource): Sheet {
     }
   }
 
-  const rows: Cell[][] = [];
-  for (let r = 0; r < nRows; r++) {
+  const merged = spans.size > 0;
+  const buildRow = (r: number): Cell[] => {
     const out: Cell[] = [];
     for (let c = 0; c < nCols; c++) {
-      if (covered.has(`${r}:${c}`)) {
+      if (merged && covered.has(`${r}:${c}`)) {
         out.push({ text: "", numeric: false, covered: true });
         continue;
       }
       const cell = get(r, c);
-      const span = spanAt.get(`${r}:${c}`);
+      const span = merged ? spanAt.get(`${r}:${c}`) : undefined;
       // Excel draws the shared edge with either neighbour's border.
       const lastRow = span ? span.bottom : r;
       const lastCol = span ? span.right : c;
@@ -836,8 +909,8 @@ export function renderSheet(src: SheetSource): Sheet {
         colSpan: span && span.colSpan > 1 ? span.colSpan : undefined,
       });
     }
-    rows.push(out);
-  }
+    return out;
+  };
 
   const colWidths = Array.from({ length: nCols }, (_, c) =>
     src.colHidden(c) ? 0 : colWidthPx(src.colWidth(c) ?? src.defaultColWidth),
@@ -847,17 +920,41 @@ export function renderSheet(src: SheetSource): Sheet {
     const h = src.rowHeight(r);
     return Math.round(((h && h > 0 ? h : defaultRowPt) * 4) / 3);
   });
-  const frozenRows = Math.min(src.frozenRows, nRows);
-
-  return {
+  const meta = {
     name: src.name,
-    rows,
     cols: nCols,
-    truncatedRows: Math.max(0, totalRows - MAX_ROWS),
-    truncatedCols: Math.max(0, totalCols - MAX_COLS),
+    truncatedRows: Math.max(0, totalRows - maxRows),
+    truncatedCols: Math.max(0, totalCols - maxCols),
     colWidths,
     rowHeights,
-    frozenRows,
+    frozenRows: Math.min(src.frozenRows, nRows),
+  };
+
+  if (!lazy) {
+    return sheetFromRows(meta, Array.from({ length: nRows }, (_, r) => buildRow(r)));
+  }
+
+  // Least recently used rows are dropped past ROW_CACHE_SIZE; a row asked for
+  // again is rebuilt identical.
+  const cache = new Map<number, Cell[]>();
+  const rowSpans: [number, number][] = [];
+  for (const s of spans.values()) if (s.bottom > s.r) rowSpans.push([s.r, s.bottom]);
+  return {
+    ...meta,
+    rowCount: nRows,
+    rowSpans,
+    row(r) {
+      if (r < 0 || r >= nRows) return [];
+      let out = cache.get(r);
+      if (out) {
+        cache.delete(r);
+      } else {
+        out = buildRow(r);
+        if (cache.size >= ROW_CACHE_SIZE) cache.delete(cache.keys().next().value as number);
+      }
+      cache.set(r, out);
+      return out;
+    },
   };
 }
 
@@ -921,6 +1018,7 @@ function excelJsSource(
 
 export async function readWorkbookStyled(
   buffer: ArrayBuffer,
+  options?: RenderOptions,
 ): Promise<{ sheets: Sheet[]; evalSource: EvalSource }> {
   const imported = (await import("exceljs")) as ExcelJSModule & { default?: ExcelJSModule };
   const ExcelJS = (imported.default ?? imported) as ExcelJSModule;
@@ -932,7 +1030,7 @@ export async function readWorkbookStyled(
 
   const sheets = wb.worksheets
     .filter((ws) => ws.state !== "hidden" && ws.state !== "veryHidden")
-    .map((ws) => renderSheet(excelJsSource(ws, ValueType)));
+    .map((ws) => renderSheet(excelJsSource(ws, ValueType), options));
 
   return { sheets, evalSource: buildEvalSource(wb, ValueType, dateToSerial) };
 }

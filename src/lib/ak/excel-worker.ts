@@ -3,8 +3,9 @@
  *
  * "build": fetch the client's stored documents for the period (excel-data,
  * split into date ranges fetched at most 3 at a time and parsed one by one),
- * build the workbook spec with the browser engine, and turn it into preview
- * sheets with their formula values. Right after the preview is sent, the
+ * build the workbook spec with the browser engine, and turn it into the
+ * preview's sheets (whole, as compact arrays the page reads row by row) with
+ * the values of all their formula cells. Right after the preview is sent, the
  * .xlsx of that same build is painted in the background ("prepared") so
  * "Descargar" can save it at once. "paint": paint the last built spec on
  * demand, when the background paint was skipped or failed.
@@ -18,8 +19,13 @@
 /// <reference lib="webworker" />
 
 import { buildWorkbookSpec, MissingRecordsError, type ExcelData, type WorkbookParams } from "@/lib/excel-engine/batch/storedExcel";
-import { computeFormulaValues, type ComputedCell, type Sheet } from "@/lib/ak/sheet-model";
-import { previewFromSpec, type PreviewSpec } from "@/lib/ak/sheet-from-spec";
+import { computeFormulaTargets, type ComputedCell } from "@/lib/ak/sheet-model";
+import {
+  previewFromSpec,
+  previewTransferables,
+  type PreviewSpec,
+  type SpecPreview,
+} from "@/lib/ak/sheet-from-spec";
 import { mergeExcelData, type ExcelDataResponse } from "@/lib/ak/excel-data-chunks";
 
 /**
@@ -48,7 +54,7 @@ export type BuildFailure =
 
 export type WorkerResponse =
   | { type: "progress"; id: number; phase: "fetch" | "build"; done: number; total: number }
-  | { type: "built"; id: number; sheets: Sheet[]; computed: Map<string, ComputedCell>; prepares: boolean }
+  | { type: "built"; id: number; preview: SpecPreview; computed: Map<string, ComputedCell>; prepares: boolean }
   | { type: "prepared"; id: number; buffer: ArrayBuffer }
   | { type: "prepare-failed"; id: number; message?: string }
   | { type: "painted"; id: number; buffer: ArrayBuffer }
@@ -196,15 +202,15 @@ async function build(request: Extract<WorkerRequest, { type: "build" }>) {
       return;
     }
 
-    const { sheets, evalSource } = previewFromSpec(spec as PreviewSpec);
+    const { preview, formulas, evalSource } = previewFromSpec(spec as PreviewSpec);
     await yieldToQueue();
     if (stale()) return;
-    const { values } = await computeFormulaValues(sheets, evalSource);
+    const { values } = await computeFormulaTargets(formulas, evalSource);
     if (stale()) return;
 
     lastSpec = { buildId: id, spec };
     const prepares = (data.records?.length ?? 0) <= BACKGROUND_PAINT_MAX_DOCS;
-    post({ type: "built", id, sheets, computed: values, prepares });
+    post({ type: "built", id, preview, computed: values, prepares }, previewTransferables(preview));
     if (prepares) await prepare(id, spec);
   } catch (error) {
     if (stale()) return;

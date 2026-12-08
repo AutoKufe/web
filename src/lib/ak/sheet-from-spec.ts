@@ -20,7 +20,13 @@ import type {
   Font as ExcelFont,
 } from "exceljs";
 import type { CellValue, EvalSource, GridCell, SheetGrid, TableDef } from "@/lib/ak/formula-eval";
-import { renderSheet, type Sheet, type SheetSource, type SourceCell } from "@/lib/ak/sheet-model";
+import {
+  renderSheet,
+  type FormulaTarget,
+  type Sheet,
+  type SheetSource,
+  type SourceCell,
+} from "@/lib/ak/sheet-model";
 
 type SpecCell = [number, number, string, unknown, number | null];
 type SpecLink = [number, number, string, string | null, string | null];
@@ -214,6 +220,7 @@ interface SpecSheetData {
   rows: Written[][];
   /** Top-left corner of the merge covering a cell, keyed by `pos` (covered cells only). */
   masters: Map<number, { row: number; col: number }>;
+  merges: [number, number, number, number][];
   rowCount: number;
   columnCount: number;
   heights: Map<number, number>;
@@ -349,6 +356,7 @@ function readSheet(
     name: sheet.name,
     rows,
     masters,
+    merges: sheet.merges,
     rowCount,
     columnCount,
     heights,
@@ -366,7 +374,7 @@ function pyStr(value: unknown): string {
   return String(value);
 }
 
-function sourceCell(data: SpecSheetData, r: number, c: number, w: Written): SourceCell {
+function sourceCell(w: Written, master: { row: number; col: number } | undefined): SourceCell {
   const style = w.fmt ?? {};
   const base = {
     numFmt: style.numFmt,
@@ -375,7 +383,6 @@ function sourceCell(data: SpecSheetData, r: number, c: number, w: Written): Sour
     border: style.border,
     alignment: style.alignment,
   };
-  const master = data.masters.get(pos(r, c));
   if (master) return { kind: "merge", master, ...base };
   switch (w.kind) {
     case "blank":
@@ -403,29 +410,226 @@ function sourceCell(data: SpecSheetData, r: number, c: number, w: Written): Sour
   }
 }
 
-function sheetSource(data: SpecSheetData): SheetSource {
-  const cache = new Map<string, SourceCell | undefined>();
+// Cell kinds of a SpecSheetPayload, one byte per cell.
+const K_NONE = 0;
+const K_S = 1;
+const K_N = 2;
+const K_F = 3;
+const K_D = 4;
+const K_B = 5;
+const K_BLANK = 6;
+const KIND_CODE: Record<Written["kind"], number> = { s: K_S, n: K_N, f: K_F, d: K_D, b: K_B, blank: K_BLANK };
+
+/**
+ * One sheet of a spec preview in a form the worker can hand to the page in
+ * one cheap copy: dense typed arrays over the sheet's grid instead of an
+ * object per cell, so a 20k-row sheet crosses as a few megabytes and the page
+ * builds only the rows it shows.
+ */
+export interface SpecSheetPayload {
+  name: string;
+  rowCount: number;
+  columnCount: number;
+  /**
+   * Cells per row in the arrays: one past `columnCount`, because the cell
+   * right of the last column may give it its right border.
+   */
+  stride: number;
+  /** Kind of each cell (K_*), row-major. */
+  kinds: Uint8Array;
+  /** Format of each cell: index into SpecPreview.formats plus one; 0 for none. */
+  fmts: Uint16Array | Uint32Array;
+  /** Per cell: index into `nums` (n, d, b) or into the strings (s, f). */
+  refs: Uint32Array;
+  nums: Float64Array;
+  /** Every distinct string value, concatenated; string i ends at textEnds[i]. */
+  text: string;
+  textEnds: Uint32Array;
+  /** Hyperlink URL by cell index (r * stride + c). */
+  links: [number, string][];
+  /** Merged ranges, [first row, first col, last row, last col], 0-based. */
+  merges: [number, number, number, number][];
+  /** Row heights (points) and column widths (characters) the spec sets. */
+  heights: [number, number][];
+  widths: [number, number][];
+  frozenRows: number;
+}
+
+/** A spec's preview: its sheets plus the formats their cells point at. */
+export interface SpecPreview {
+  formats: CellFormat[];
+  sheets: SpecSheetPayload[];
+}
+
+/** The typed arrays of a preview, to transfer instead of copying. */
+export function previewTransferables(preview: SpecPreview): ArrayBuffer[] {
+  return preview.sheets.flatMap((s) =>
+    [s.kinds, s.fmts, s.refs, s.nums, s.textEnds].map((a) => a.buffer as ArrayBuffer),
+  );
+}
+
+function encodeSheet(data: SpecSheetData, formatIndex: Map<CellFormat, number>): SpecSheetPayload {
+  const stride = data.columnCount + 1;
+  const size = data.rowCount * stride;
+  const kinds = new Uint8Array(size);
+  const fmts = formatIndex.size < 0xffff ? new Uint16Array(size) : new Uint32Array(size);
+  const refs = new Uint32Array(size);
+  const nums: number[] = [];
+  // Each distinct string is stored once; most cells repeat a few values.
+  const parts: string[] = [];
+  const partIndex = new Map<string, number>();
+  const links: [number, string][] = [];
+  const intern = (value: string) => {
+    let k = partIndex.get(value);
+    if (k === undefined) {
+      k = parts.length;
+      partIndex.set(value, k);
+      parts.push(value);
+    }
+    return k;
+  };
+
+  for (let r = 0; r < data.rowCount; r++) {
+    const row = data.rows[r];
+    if (!row) continue;
+    const width = Math.min(row.length, stride);
+    for (let c = 0; c < width; c++) {
+      const w = row[c];
+      if (!w) continue;
+      const i = r * stride + c;
+      kinds[i] = KIND_CODE[w.kind];
+      if (w.fmt) fmts[i] = formatIndex.get(w.fmt)! + 1;
+      switch (w.kind) {
+        case "s":
+        case "f":
+          refs[i] = intern(w.value as string);
+          if (w.link) links.push([i, w.link.url]);
+          break;
+        case "n":
+        case "d":
+          refs[i] = nums.length;
+          nums.push(w.value as number);
+          break;
+        case "b":
+          refs[i] = nums.length;
+          nums.push(w.value ? 1 : 0);
+          break;
+      }
+    }
+  }
+
+  const textEnds = new Uint32Array(parts.length);
+  let end = 0;
+  for (let i = 0; i < parts.length; i++) textEnds[i] = end += parts[i].length;
+
   return {
     name: data.name,
     rowCount: data.rowCount,
     columnCount: data.columnCount,
+    stride,
+    kinds,
+    fmts,
+    refs,
+    nums: Float64Array.from(nums),
+    text: parts.join(""),
+    textEnds,
+    links,
+    merges: data.merges,
+    heights: [...data.heights],
+    widths: [...data.widths],
+    frozenRows: data.frozenRows,
+  };
+}
+
+/** A payload sheet as a SheetSource; each cell is decoded when the renderer asks for it. */
+function payloadSource(p: SpecSheetPayload, formats: CellFormat[]): SheetSource {
+  const masters = mastersOf(p.merges);
+  const links = new Map(p.links);
+  const heights = new Map(p.heights);
+  const widths = new Map(p.widths);
+  const str = (i: number) => p.text.slice(i > 0 ? p.textEnds[i - 1] : 0, p.textEnds[i]);
+
+  const written = (r: number, c: number): Written | undefined => {
+    if (r < 0 || c < 0 || r >= p.rowCount || c >= p.stride) return undefined;
+    const i = r * p.stride + c;
+    const kind = p.kinds[i];
+    if (kind === K_NONE) return undefined;
+    const f = p.fmts[i];
+    const fmt = f ? formats[f - 1] : undefined;
+    const ref = p.refs[i];
+    switch (kind) {
+      case K_S: {
+        const value = str(ref);
+        const url = links.get(i);
+        return { kind: "s", value, fmt, link: url === undefined ? undefined : { url, text: value } };
+      }
+      case K_F:
+        return { kind: "f", value: str(ref), fmt };
+      case K_N:
+        return { kind: "n", value: p.nums[ref], fmt };
+      case K_D:
+        return { kind: "d", value: p.nums[ref], fmt };
+      case K_B:
+        return { kind: "b", value: p.nums[ref] === 1, fmt };
+      default:
+        return { kind: "blank", value: null, fmt };
+    }
+  };
+
+  // The renderer reads each cell up to five times (its own value and its
+  // neighbours' borders); the cells of the rows being built are kept.
+  const cache = new Map<number, SourceCell | undefined>();
+  return {
+    name: p.name,
+    rowCount: p.rowCount,
+    columnCount: p.columnCount,
     cell(r, c) {
-      const key = `${r}:${c}`;
-      if (cache.has(key)) return cache.get(key);
-      const w = data.rows[r]?.[c];
-      const out = w ? sourceCell(data, r, c, w) : undefined;
-      cache.set(key, out);
+      const k = pos(r, c);
+      if (cache.has(k)) return cache.get(k);
+      if (cache.size > 5_000) cache.clear();
+      const w = written(r, c);
+      const out = w ? sourceCell(w, masters.get(k)) : undefined;
+      cache.set(k, out);
       return out;
     },
     colWidth: (c) => {
-      const w = data.widths.get(c);
+      const w = widths.get(c);
       return w === undefined || w <= 0 ? undefined : w;
     },
-    colHidden: (c) => (data.widths.get(c) ?? 1) <= 0,
-    rowHeight: (r) => data.heights.get(r),
+    colHidden: (c) => (widths.get(c) ?? 1) <= 0,
+    rowHeight: (r) => heights.get(r),
     defaultRowHeight: DEFAULT_ROW_HEIGHT,
-    frozenRows: data.frozenRows,
+    frozenRows: p.frozenRows,
+    merges: p.merges,
   };
+}
+
+/** Top-left corner of the merge covering each covered cell, keyed by `pos`. */
+function mastersOf(merges: [number, number, number, number][]): Map<number, { row: number; col: number }> {
+  const masters = new Map<number, { row: number; col: number }>();
+  for (const [r1, c1, r2, c2] of merges) {
+    const master = { row: r1, col: c1 };
+    for (let r = r1; r <= r2; r++) {
+      for (let c = c1; c <= c2; c++) {
+        if (r !== r1 || c !== c1) masters.set(pos(r, c), master);
+      }
+    }
+  }
+  return masters;
+}
+
+/**
+ * The sheets of a spec preview, every row and column of them, built row by
+ * row as the grid asks for them.
+ */
+export function openSpecPreview(preview: SpecPreview): Sheet[] {
+  return preview.sheets.map((p) =>
+    renderSheet(payloadSource(p, preview.formats), {
+      maxRows: Infinity,
+      maxCols: Infinity,
+      lazy: true,
+    }),
+  );
 }
 
 function gridCell(w: Written | undefined, covered: boolean): GridCell | undefined {
@@ -442,21 +646,47 @@ function gridCell(w: Written | undefined, covered: boolean): GridCell | undefine
   }
 }
 
-function readSpec(spec: PreviewSpec): SpecSheetData[] {
+function readSpec(spec: PreviewSpec): { data: SpecSheetData[]; formats: CellFormat[] } {
   const formats = spec.formats.map(toFormat);
   const dateFormat = toFormat({ num_format: spec.default_date_format || "dd/mm/yyyy" });
   const linkFormat = toFormat({ font_color: "theme10", underline: 1 });
   linkFormat.font = { ...linkFormat.font, color: { theme: 10 } as ExcelFont["color"] };
-  return spec.sheets.map((sheet) => readSheet(sheet, formats, dateFormat, linkFormat));
+  return {
+    data: spec.sheets.map((sheet) => readSheet(sheet, formats, dateFormat, linkFormat)),
+    formats: [...formats, dateFormat, linkFormat],
+  };
 }
 
 /**
- * The preview of a spec: its capped, styled sheets plus every sheet's full
+ * The preview of a spec: every sheet, whole, as a payload the page opens with
+ * openSpecPreview; the formula cells the preview shows; and every sheet's full
  * data for the formula evaluator.
  */
-export function previewFromSpec(spec: PreviewSpec): { sheets: Sheet[]; evalSource: EvalSource } {
-  const data = readSpec(spec);
-  const sheets = data.map((d) => renderSheet(sheetSource(d)));
+export function previewFromSpec(spec: PreviewSpec): {
+  preview: SpecPreview;
+  formulas: FormulaTarget[];
+  evalSource: EvalSource;
+} {
+  const { data, formats } = readSpec(spec);
+  const formatIndex = new Map(formats.map((f, i) => [f, i]));
+  const preview: SpecPreview = { formats, sheets: data.map((d) => encodeSheet(d, formatIndex)) };
+
+  // What renderSheet marks as a formula: a formula cell inside the sheet's
+  // extent and not covered by a merge.
+  const formulas: FormulaTarget[] = [];
+  for (const d of data) {
+    for (let r = 0; r < d.rowCount; r++) {
+      const row = d.rows[r];
+      if (!row) continue;
+      const width = Math.min(row.length, d.columnCount);
+      for (let c = 0; c < width; c++) {
+        const w = row[c];
+        if (w?.kind === "f" && !d.masters.has(pos(r, c))) {
+          formulas.push({ sheet: d.name, r, c, numFmt: w.fmt?.numFmt });
+        }
+      }
+    }
+  }
 
   // A sheet's full grid is built the first time a formula reads it: most
   // formulas read one or two tables, never the listing.
@@ -482,5 +712,5 @@ export function previewFromSpec(spec: PreviewSpec): { sheets: Sheet[]; evalSourc
       },
     };
   });
-  return { sheets, evalSource: { sheets: grids, tables: data.flatMap((d) => d.tables) } };
+  return { preview, formulas, evalSource: { sheets: grids, tables: data.flatMap((d) => d.tables) } };
 }

@@ -14,6 +14,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { apiClient } from '@/lib/api/client'
 import { planChunks } from '@/lib/ak/excel-data-chunks'
+import { openSpecPreview } from '@/lib/ak/sheet-from-spec'
 import type { WorkbookParams } from '@/lib/excel-engine/batch/storedExcel'
 import type { PrebuiltWorkbook } from '@/components/ak/spreadsheet-window'
 import type { BuildFailure, WorkerRequest, WorkerResponse } from './excel-worker'
@@ -164,7 +165,7 @@ export function useExcelBuilder({ onSessionExpired }: Options = {}) {
         shownBuild.current = msg.id
         prepared.current = null
         setPreparing(msg.prepares)
-        setWorkbook({ sheets: msg.sheets, computed: msg.computed })
+        setWorkbook({ sheets: openSpecPreview(msg.preview), computed: msg.computed })
         setError(null)
       } else if (msg.type === 'failed') {
         fail(msg, 'build')

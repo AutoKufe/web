@@ -31,7 +31,7 @@ const jiti = createJiti(import.meta.url, {
   jsx: { runtime: "automatic" },
 });
 const { buildWorkbookSpec } = await jiti.import(path.join(root, "src/lib/excel-engine/batch/storedExcel.ts"));
-const { previewFromSpec } = await jiti.import(path.join(root, "src/lib/ak/sheet-from-spec.ts"));
+const { previewFromSpec, openSpecPreview } = await jiti.import(path.join(root, "src/lib/ak/sheet-from-spec.ts"));
 const { readWorkbookStyled } = await jiti.import(path.join(root, "src/lib/ak/sheet-model.ts"));
 
 /** JSON with sorted keys and undefined dropped, so equal values print equally. */
@@ -53,11 +53,15 @@ if (!spec) {
   console.error("the engine built no workbook for this data");
   process.exit(1);
 }
-const actual = previewFromSpec(spec).sheets;
+const actual = openSpecPreview(previewFromSpec(spec).preview);
 
 const bytes = await readFile(xlsxFile);
-const expected = (await readWorkbookStyled(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength)))
-  .sheets;
+const expected = (
+  await readWorkbookStyled(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength), {
+    maxRows: Infinity,
+    maxCols: Infinity,
+  })
+).sheets;
 
 let compared = 0;
 let diffs = 0;
@@ -77,14 +81,19 @@ for (const want of expected) {
     const b = canon(want[key]);
     if (a !== b) report(`${want.name} ${key}`, a, b);
   }
-  if (got.rows.length !== want.rows.length) {
-    report(`${want.name} row count`, got.rows.length, want.rows.length);
+  if (got.rowCount !== want.rowCount) {
+    report(`${want.name} row count`, got.rowCount, want.rowCount);
   }
-  for (let r = 0; r < want.rows.length; r++) {
-    for (let c = 0; c < want.rows[r].length; c++) {
+  if (canon(got.rowSpans) !== canon(want.rowSpans)) {
+    report(`${want.name} rowSpans`, canon(got.rowSpans), canon(want.rowSpans));
+  }
+  for (let r = 0; r < want.rowCount; r++) {
+    const wantRow = want.row(r);
+    const gotRow = r < got.rowCount ? got.row(r) : [];
+    for (let c = 0; c < wantRow.length; c++) {
       compared++;
-      const a = canon(got.rows[r]?.[c]);
-      const b = canon(want.rows[r][c]);
+      const a = canon(gotRow[c]);
+      const b = canon(wantRow[c]);
       if (a !== b) report(`${want.name}!R${r + 1}C${c + 1}`, a, b);
     }
   }
