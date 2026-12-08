@@ -8,7 +8,7 @@ import { CoverageStrip } from '@/components/ak'
 import { SpreadsheetWindow } from '@/components/ak/spreadsheet-window'
 import { useAuth } from '@/lib/auth/context'
 import { useClients, useCoverage, useCreateJob } from '@/lib/query'
-import { useExcelBuilder, type BuildInput } from '@/lib/ak/use-excel-builder'
+import { useExcelBuilder, type BuildInput, type FetchProgress } from '@/lib/ak/use-excel-builder'
 import {
   MONTHS_LONG,
   STATUS_LABEL,
@@ -127,9 +127,13 @@ function GenerarInner() {
             reportName: fileName.replace(/\.xlsx$/, ''),
             listadoSheet: 'Listado',
           },
+          monthDocs: Object.fromEntries(months.map((m) => [m.month, Math.max(m.stored, m.expected)])),
         }
       : null
-  const buildKey = buildInput ? JSON.stringify(buildInput) : null
+  // Keyed by what changes the workbook; a coverage refetch alone does not rebuild.
+  const buildKey = buildInput
+    ? JSON.stringify({ entityCode: buildInput.entityCode, params: buildInput.params })
+    : null
 
   // Once a first Excel exists, any input change rebuilds it on its own.
   // Keyed by the inputs' text so a re-render with equal inputs keeps the timer.
@@ -386,11 +390,7 @@ function GenerarInner() {
           >
             {firstBuild ? 'Armando tu Excel...' : 'Generar Excel'}
           </button>
-          {firstBuild ? (
-            <span className="ak-mono" style={{ fontSize: 13, color: 'var(--mute)' }}>
-              Armando tu Excel...
-            </span>
-          ) : null}
+          {firstBuild ? <BuildStage progress={builder.progress} /> : null}
         </div>
 
         {started && builder.error ? (
@@ -409,6 +409,21 @@ function GenerarInner() {
                 </button>
               </>
             ) : null}
+            {builder.error.kind === 'error' ||
+            builder.error.kind === 'http' ||
+            (builder.error.kind === 'too-big' && !builder.error.beforeStart) ||
+            builder.error.kind === 'download' ? (
+              <>
+                {' '}
+                <button
+                  type="button"
+                  className="ak-link"
+                  onClick={() => (builder.error?.kind === 'download' ? builder.download(fileName) : generate())}
+                >
+                  Reintentar
+                </button>
+              </>
+            ) : null}
           </div>
         ) : null}
       </div>
@@ -420,7 +435,7 @@ function GenerarInner() {
             fileName={fileName}
             height={520}
             updating={builder.building}
-            downloading={builder.downloading}
+            downloading={builder.downloading || builder.preparing}
             onDownload={() => builder.download(fileName)}
           />
         </div>
@@ -434,5 +449,26 @@ export default function GenerarExcelPage() {
     <Suspense fallback={<p className="ak-mono">Cargando…</p>}>
       <GenerarInner />
     </Suspense>
+  )
+}
+
+/** First-build status line: which stage it is in, with a seconds counter so a long stage never looks frozen. */
+function BuildStage({ progress }: { progress: FetchProgress | null }) {
+  const [seconds, setSeconds] = useState(0)
+  useEffect(() => {
+    const started = Date.now()
+    const timer = setInterval(() => setSeconds(Math.floor((Date.now() - started) / 1000)), 1000)
+    return () => clearInterval(timer)
+  }, [])
+  const stage =
+    progress?.phase === 'build'
+      ? 'Armando el Excel...'
+      : progress && progress.total > 1
+        ? `Trayendo documentos: parte ${Math.min(progress.done + 1, progress.total)} de ${progress.total}`
+        : 'Trayendo documentos...'
+  return (
+    <span className="ak-mono" role="status" style={{ fontSize: 13, color: 'var(--mute)' }}>
+      {stage} {seconds > 0 ? `${seconds} s` : ''}
+    </span>
   )
 }
