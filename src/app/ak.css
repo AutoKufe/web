@@ -255,6 +255,18 @@
   border-bottom: 1px solid var(--line);
   vertical-align: middle;
 }
+/* "Listados subidos" on the client page: one row per distinct listing */
+.ak-lst {
+  margin-top: 34px;
+  max-width: 640px;
+}
+.ak-lst-n {
+  color: var(--mute);
+}
+.ak-lst-more {
+  margin-top: 12px;
+  cursor: pointer;
+}
 .ak-tbl tr.click {
   cursor: pointer;
 }

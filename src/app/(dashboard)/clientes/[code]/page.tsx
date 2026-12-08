@@ -21,11 +21,13 @@ import {
   STATUS_LABEL,
   formatDate,
   formatNumber,
+  formatShortDate,
   monthIndex,
   monthLongLabel,
   monthYear,
   shortCell,
   statusTitle,
+  type CoverageListing,
   type CoverageMonth,
 } from '@/lib/ak/coverage'
 import { startNavProgress } from '@/components/nav/nav-progress'
@@ -221,6 +223,102 @@ function RunningJobLine({ progress }: { progress: ClientProgress }) {
         <i style={{ width: `${pct ?? 0}%` }} />
       </div>
       <div className="s">{progress.job.job_name}.xlsx</div>
+    </div>
+  )
+}
+
+/** Uploads of the same listing: same period and same document count. */
+interface ListingGroup {
+  key: string
+  start_date: string
+  end_date: string
+  doc_count: number
+  uploads: number
+  last_listed_at: string
+}
+
+const LISTINGS_COLLAPSED = 5
+
+/**
+ * Collapses repeated uploads of one listing into a single row, newest upload
+ * first. Documents are stored once per doc_id, so re-uploading a listing never
+ * adds documents; one row per upload would read as if it did.
+ */
+function groupListings(listings: CoverageListing[]): ListingGroup[] {
+  const groups = new Map<string, ListingGroup>()
+  for (const l of listings) {
+    const key = `${l.start_date}|${l.end_date}|${l.doc_count}`
+    const g = groups.get(key)
+    if (!g) {
+      groups.set(key, {
+        key,
+        start_date: l.start_date,
+        end_date: l.end_date,
+        doc_count: l.doc_count,
+        uploads: 1,
+        last_listed_at: l.listed_at,
+      })
+    } else {
+      g.uploads += 1
+      if (l.listed_at > g.last_listed_at) g.last_listed_at = l.listed_at
+    }
+  }
+  return [...groups.values()].sort((a, b) => b.last_listed_at.localeCompare(a.last_listed_at))
+}
+
+function ListingsTable({ listings }: { listings: CoverageListing[] }) {
+  const [showAll, setShowAll] = useState(false)
+  const groups = useMemo(() => groupListings(listings), [listings])
+  const visible = showAll ? groups : groups.slice(0, LISTINGS_COLLAPSED)
+  const repeated = groups.some((g) => g.uploads > 1)
+
+  return (
+    <div className="ak-lst">
+      <h2 className="ak-h2">Listados subidos</h2>
+      <table className="ak-tbl">
+        <thead>
+          <tr>
+            <th>Último subido</th>
+            <th>Cubre</th>
+            <th>Docs</th>
+          </tr>
+        </thead>
+        <tbody>
+          {groups.length === 0 ? (
+            <tr>
+              <td colSpan={3} style={{ color: 'var(--mute)', fontSize: 14 }}>
+                Aún no has subido listados de este cliente.
+              </td>
+            </tr>
+          ) : (
+            visible.map((g) => (
+              <tr key={g.key}>
+                <td className="ak-mono" style={{ fontSize: 13 }}>
+                  {formatShortDate(g.last_listed_at)}
+                  {g.uploads > 1 ? <span className="ak-lst-n"> · {g.uploads} veces</span> : null}
+                </td>
+                <td style={{ fontSize: 14 }}>
+                  {formatShortDate(g.start_date)} – {formatShortDate(g.end_date)}
+                </td>
+                <td className="ak-mono" style={{ fontSize: 13 }}>
+                  {formatNumber(g.doc_count)}
+                </td>
+              </tr>
+            ))
+          )}
+        </tbody>
+      </table>
+      {groups.length > LISTINGS_COLLAPSED ? (
+        <button className="ak-link ak-lst-more" type="button" onClick={() => setShowAll((v) => !v)}>
+          {showAll ? 'Ver menos' : `Ver todos (${groups.length})`}
+        </button>
+      ) : null}
+      {repeated ? (
+        <p className="ak-fn">
+          Subir el mismo listado otra vez no duplica nada: cada documento se guarda una
+          sola vez.
+        </p>
+      ) : null}
     </div>
   )
 }
@@ -562,45 +660,9 @@ export default function ClientePage() {
         )}
       </div>
 
-      <div style={{ marginTop: 34, maxWidth: 560 }}>
-        <div>
-          <h2 className="ak-h2">Listados subidos</h2>
-          <table className="ak-tbl">
-            <thead>
-              <tr>
-                <th>Tomado</th>
-                <th>Cubre</th>
-                <th>Docs</th>
-              </tr>
-            </thead>
-            <tbody>
-              {(coverage?.listings || []).length === 0 ? (
-                <tr>
-                  <td colSpan={3} style={{ color: 'var(--mute)', fontSize: 14 }}>
-                    Aún no has subido listados de este cliente.
-                  </td>
-                </tr>
-              ) : (
-                coverage!.listings.map((l) => (
-                  <tr key={l.file_id}>
-                    <td className="ak-mono" style={{ fontSize: 13 }}>
-                      {formatDate(l.listed_at)}
-                    </td>
-                    <td style={{ fontSize: 14 }}>
-                      {formatDate(l.start_date)} – {formatDate(l.end_date)}
-                    </td>
-                    <td className="ak-mono" style={{ fontSize: 13 }}>
-                      {formatNumber(l.doc_count)}
-                    </td>
-                  </tr>
-                ))
-              )}
-            </tbody>
-          </table>
-        </div>
-      </div>
-
       <TaxConfig entityId={client.id} />
+
+      <ListingsTable listings={coverage?.listings || []} />
 
       <p style={{ marginTop: 30 }}>
         <button className="ak-link" type="button" onClick={() => { startNavProgress('/clientes'); router.push('/clientes') }}>
