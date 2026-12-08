@@ -55,6 +55,24 @@ export class MissingRecordsError extends Error {
   }
 }
 
+/**
+ * Version of the classified row (core docs/data/doc_row.py ROW_VERSION) this engine reads:
+ * v2 is the first that carries _row.exo, which the Exogena formats are built from.
+ */
+const MIN_ROW_VERSION = 2;
+const TXN_TAGS = ["Invoice", ...NOTE_TAGS];
+
+/**
+ * An invoice/note record without a usable classified row: the browser cannot build its
+ * sheets, so it counts as missing and the workbook is built as a job. Payroll records
+ * are written from the record itself and need no _row.
+ */
+function needsRowRebuild(record: Doc): boolean {
+  if (!TXN_TAGS.includes(String(record.doc_type_tag ?? ""))) return false;
+  const version = (record._row as Doc | undefined)?.v;
+  return typeof version !== "number" || version < MIN_ROW_VERSION;
+}
+
 /** raw_excel_cache.order_listing_columns. */
 export function orderListingColumns(columns: string[]): string[] {
   const rank = new Map(LISTING_COLUMN_ORDER.map((n, i) => [n, i] as const));
@@ -227,7 +245,10 @@ export function buildWorkbookSpec(excelData: ExcelData, params: WorkbookParams):
     const id = String(record.doc_id || "").toLowerCase();
     if (id) records.set(id, record);
   }
-  const missing = [...pending.keys()].filter((d) => !records.has(d.toLowerCase()));
+  const missing = [...pending.keys()].filter((d) => {
+    const record = records.get(d.toLowerCase());
+    return !record || needsRowRebuild(record);
+  });
   if (missing.length) throw new MissingRecordsError(missing);
 
   const invoices = new Map<string, Doc>();
