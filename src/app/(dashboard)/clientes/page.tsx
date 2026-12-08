@@ -1,6 +1,7 @@
 'use client'
 
-import { Suspense, useMemo, useState } from 'react'
+import { Suspense, useEffect, useMemo, useRef, useState } from 'react'
+import { useQueryClient } from '@tanstack/react-query'
 import Link from 'next/link'
 import { useRouter, useSearchParams } from 'next/navigation'
 import {
@@ -10,12 +11,13 @@ import {
   TestDataChip,
   type PostItLine,
 } from '@/components/ak'
-import { useAllJobs, useClients, useCoverage } from '@/lib/query'
+import { useAllJobs, useClients, useCoverage, type ClientJob } from '@/lib/query'
 import {
-  formatDate,
+  earliestListingYear,
   formatNumber,
-  last12Months,
-  stripRangeLabel,
+  formatShortDate,
+  yearMonths,
+  type Coverage,
 } from '@/lib/ak/coverage'
 import { formatCount, todaysProgress } from '@/lib/ak/progress'
 import {
@@ -72,24 +74,177 @@ function DownloadProgress({ row }: { row: ClientListRow }) {
   )
 }
 
-function ClientRow({ row }: { row: ClientListRow }) {
+/**
+ * Quick actions of one client row. Lives inside the clickable row, so every
+ * event it handles stops there and never opens the client page.
+ */
+function RowMenu({ code, name }: { code: string; name: string }) {
+  const [open, setOpen] = useState(false)
+  const wrap = useRef<HTMLDivElement>(null)
+  const button = useRef<HTMLButtonElement>(null)
+  const items = useRef<(HTMLAnchorElement | null)[]>([])
+
+  useEffect(() => {
+    if (!open) return
+    const onDown = (e: MouseEvent) => {
+      if (!wrap.current?.contains(e.target as Node)) setOpen(false)
+    }
+    document.addEventListener('mousedown', onDown)
+    items.current[0]?.focus()
+    return () => document.removeEventListener('mousedown', onDown)
+  }, [open])
+
+  const close = (refocus: boolean) => {
+    setOpen(false)
+    if (refocus) button.current?.focus()
+  }
+
+  const onMenuKey = (e: React.KeyboardEvent) => {
+    const list = items.current.filter(Boolean) as HTMLAnchorElement[]
+    const i = list.indexOf(document.activeElement as HTMLAnchorElement)
+    if (e.key === 'Escape') {
+      e.preventDefault()
+      close(true)
+    } else if (e.key === 'ArrowDown') {
+      e.preventDefault()
+      list[(i + 1) % list.length]?.focus()
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault()
+      list[(i - 1 + list.length) % list.length]?.focus()
+    } else if (e.key === 'Tab' && ((e.shiftKey && i === 0) || (!e.shiftKey && i === list.length - 1))) {
+      setOpen(false)
+    }
+  }
+
+  const actions = [
+    { label: 'Generar Excel', href: `/generar-excel?cliente=${code}` },
+    { label: 'Descargar documentos', href: `/descargar-documentos?cliente=${code}` },
+  ]
+
+  return (
+    <div
+      ref={wrap}
+      className="ak-rowmenu"
+      onClick={(e) => e.stopPropagation()}
+      onAuxClick={(e) => e.stopPropagation()}
+      onKeyDown={(e) => e.stopPropagation()}
+    >
+      <button
+        ref={button}
+        type="button"
+        className="ak-rowmenu-btn"
+        aria-haspopup="menu"
+        aria-expanded={open}
+        aria-label={`Acciones de ${name}`}
+        title="Acciones"
+        onClick={() => setOpen((v) => !v)}
+        onKeyDown={(e) => {
+          if (e.key === 'ArrowDown' && !open) {
+            e.preventDefault()
+            setOpen(true)
+          } else if (e.key === 'Escape' && open) {
+            close(true)
+          }
+        }}
+      >
+        …
+      </button>
+      {open ? (
+        <div className="ak-rowmenu-list" role="menu" aria-label={`Acciones de ${name}`} onKeyDown={onMenuKey}>
+          {actions.map((a, i) => (
+            <Link
+              key={a.href}
+              ref={(el) => {
+                items.current[i] = el
+              }}
+              href={a.href}
+              role="menuitem"
+              onClick={() => setOpen(false)}
+            >
+              {a.label}
+            </Link>
+          ))}
+        </div>
+      ) : null}
+    </div>
+  )
+}
+
+/** True when the event started on a control of its own inside the row. */
+function fromInnerControl(e: React.SyntheticEvent): boolean {
+  const target = e.target as HTMLElement
+  const control = target.closest('a, button, input, select, [role="menu"]')
+  return !!control && control !== e.currentTarget && e.currentTarget.contains(control)
+}
+
+function ClientRow({ row, year }: { row: ClientListRow; year: number }) {
   const { client } = row
   const router = useRouter()
   const { data: coverage, isLoading } = useCoverage(client.code || undefined)
-  const months = last12Months(coverage?.months || [])
+  const months = yearMonths(coverage?.months || [], year)
   const stored = (coverage?.months || []).reduce((a, m) => a + m.stored, 0)
   const lastListing = coverage?.listings?.[0]?.listed_at || null
   const href = client.code ? `/clientes/${client.code}` : null
+  const now = new Date()
+  const currentKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`
+
+  // The whole row is the link to the client: plain click navigates,
+  // Ctrl/Cmd/middle click opens a new tab, Enter opens it from the keyboard.
+  const open = (newTab: boolean) => {
+    if (!href) return
+    if (newTab) window.open(href, '_blank', 'noopener')
+    else router.push(href)
+  }
 
   return (
     <tr
       className={href ? 'click' : undefined}
-      onClick={href ? () => router.push(href) : undefined}
+      tabIndex={href ? 0 : undefined}
+      aria-label={href ? `Abrir ${client.display_name}` : undefined}
+      onClick={
+        href
+          ? (e) => {
+              if (fromInnerControl(e)) return
+              open(e.ctrlKey || e.metaKey)
+            }
+          : undefined
+      }
+      // Middle press would start Chrome's autoscroll, which swallows auxclick.
+      onMouseDown={
+        href
+          ? (e) => {
+              if (e.button === 1 && !fromInnerControl(e)) e.preventDefault()
+            }
+          : undefined
+      }
+      onAuxClick={
+        href
+          ? (e) => {
+              if (e.button !== 1 || fromInnerControl(e)) return
+              open(true)
+            }
+          : undefined
+      }
+      onKeyDown={
+        href
+          ? (e) => {
+              if (e.target !== e.currentTarget || e.key !== 'Enter') return
+              e.preventDefault()
+              open(e.ctrlKey || e.metaKey)
+            }
+          : undefined
+      }
       data-client={client.display_name}
       data-state={row.active ? 'downloading' : row.failed ? 'failed' : 'idle'}
     >
-      <td>
-        <span className="nm">{client.display_name}</span>{' '}
+      <td className="cl">
+        {href ? (
+          <Link className="nm" href={href} tabIndex={-1}>
+            {client.display_name}
+          </Link>
+        ) : (
+          <span className="nm">{client.display_name}</span>
+        )}{' '}
         {client.is_pseudo ? <TestDataChip /> : null}
         <span className="sub">
           {client.type_code === 'natural' ? 'Persona natural' : 'Persona jurídica'} · NIT
@@ -98,16 +253,12 @@ function ClientRow({ row }: { row: ClientListRow }) {
       </td>
       <td>
         {row.active ? <DownloadProgress row={row} /> : null}
-        {!client.code ? (
-          <span className="ak-mono" style={{ fontSize: 12, color: 'var(--mute)' }}>
-            sin cobertura: entidad importada
-          </span>
-        ) : isLoading ? (
+        {client.code && isLoading ? (
           <span className="ak-mono" style={{ fontSize: 12, color: 'var(--mute)' }}>
             leyendo cobertura…
           </span>
         ) : (
-          <CoverageStrip months={months} />
+          <CoverageStrip months={months} dimOutside={(m) => m.month > currentKey} />
         )}
         {row.failed ? (
           <div className="ak-mono" style={{ fontSize: 12, marginTop: 6 }}>
@@ -124,21 +275,49 @@ function ClientRow({ row }: { row: ClientListRow }) {
           </div>
         ) : null}
       </td>
-      <td className="ak-hidem ak-mono" style={{ fontSize: 13 }}>
-        {formatDate(lastListing)}
+      <td className="ak-hidem ak-mono" style={{ fontSize: 13, whiteSpace: 'nowrap' }}>
+        {formatShortDate(lastListing)}
       </td>
       <td className="ak-hidem ak-mono" style={{ fontSize: 13 }}>
         {formatNumber(stored)}
       </td>
-      <td style={{ whiteSpace: 'nowrap' }}>
-        {href ? (
-          <Link className="ak-link" href={href} onClick={(e) => e.stopPropagation()}>
-            Abrir
-          </Link>
-        ) : null}
+      <td className="act">
+        {client.code ? <RowMenu code={client.code} name={client.display_name} /> : null}
       </td>
     </tr>
   )
+}
+
+/**
+ * Earliest year with any listing, across the coverage already loaded and the
+ * date ranges of the recent jobs (every job comes from an uploaded listing).
+ * Grows as more clients' coverage loads; null while nothing is known.
+ */
+function useEarliestListingYear(jobs: ClientJob[]): number | null {
+  const queryClient = useQueryClient()
+  const [fromCoverage, setFromCoverage] = useState<number | null>(null)
+
+  useEffect(() => {
+    const compute = () => {
+      let year: number | null = null
+      for (const [, data] of queryClient.getQueriesData<Coverage>({ queryKey: ['coverage'] })) {
+        const y = earliestListingYear(data)
+        if (y !== null && (year === null || y < year)) year = y
+      }
+      setFromCoverage(year)
+    }
+    compute()
+    return queryClient.getQueryCache().subscribe(compute)
+  }, [queryClient])
+
+  return useMemo(() => {
+    let year = fromCoverage
+    for (const j of jobs) {
+      const y = j.start_date ? parseInt(j.start_date.slice(0, 4), 10) : NaN
+      if (Number.isFinite(y) && (year === null || y < year)) year = y
+    }
+    return year
+  }, [fromCoverage, jobs])
 }
 
 function ClientesInner() {
@@ -146,14 +325,26 @@ function ClientesInner() {
   const { clients, isLoading } = useClients()
   const { data: jobsData } = useAllJobs()
   const params = useSearchParams()
-  const rangeLabel = stripRangeLabel(last12Months([]))
+  const jobs = useMemo(() => jobsData?.jobs || [], [jobsData])
+
+  // One year for the whole table, kept in the URL so a reload keeps it.
+  const currentYear = new Date().getFullYear()
+  const earliestYear = useEarliestListingYear(jobs)
+  const askedYear = parseInt(params.get('anio') || '', 10)
+  const year = Number.isFinite(askedYear) ? Math.min(askedYear, currentYear) : currentYear
+  const setYear = (y: number) => {
+    const next = new URLSearchParams(params.toString())
+    if (y === currentYear) next.delete('anio')
+    else next.set('anio', String(y))
+    const qs = next.toString()
+    router.replace(qs ? `/clientes?${qs}` : '/clientes', { scroll: false })
+  }
 
   const [query, setQuery] = useState('')
   const [sort, setSort] = useState<ClientSort>('name_asc')
   const [filter, setFilter] = useState<ClientFilter>('all')
   const [page, setPage] = useState(1)
 
-  const jobs = useMemo(() => jobsData?.jobs || [], [jobsData])
   const rows = useMemo(() => buildClientRows(clients, jobs), [clients, jobs])
   const searched = useMemo(() => rows.filter((r) => matchesSearch(r, query)), [rows, query])
   const counts = {
@@ -177,18 +368,27 @@ function ClientesInner() {
   const activeByEntity = new Map(
     rows.filter((r) => r.active).map((r) => [r.client.id, r.active!]),
   )
+  // Each line is a sentence. A finished download carries no number: the job's
+  // own count is the size of that job's report, which the client page never
+  // shows, so it could not be checked there.
+  const docs = (done: number, total: number) =>
+    `${formatCount(done)}${total ? ` de ${formatCount(total)}` : ''} documentos`
   const todayLines: PostItLine[] = today.map((p) => {
     const active = activeByEntity.get(p.entityId)
+    const name = p.name.replace(/ (SAS|S\.A\.S\.?)( - .*)?$/i, '')
+    const text = active
+      ? active.count === 0
+        ? `En espera: ${name}`
+        : `Descargando: ${name}, ${docs(active.done, active.total)}`
+      : p.finished
+        ? `Bajado hoy: ${name}`
+        : p.failed
+          ? `No terminó: ${name}`
+          : `Descargando: ${name}, ${docs(p.done, p.total)}`
     return {
       key: p.job.id,
-      name: p.name.replace(/ (SAS|S\.A\.S\.?)( - .*)?$/i, ''),
-      value: active
-        ? `${formatCount(active.done)} / ${formatCount(active.total)}`
-        : p.finished
-          ? `${formatCount(p.done)} ✓`
-          : p.failed
-            ? 'no terminó'
-            : `${formatCount(p.done)} / ${formatCount(p.total)}`,
+      name: text,
+      value: '',
       tone: p.finished && !active ? 'ok' : 'go',
       onClick: p.code ? () => router.push(`/clientes/${p.code}`) : undefined,
     }
@@ -290,11 +490,38 @@ function ClientesInner() {
             </label>
           </div>
 
-          <table className="ak-tbl" style={{ marginTop: 14 }}>
+          <table className="ak-tbl ak-clients" style={{ marginTop: 14 }}>
             <thead>
               <tr>
                 <th>Cliente</th>
-                <th>Cobertura {rangeLabel}</th>
+                <th>
+                  <span className="ak-covhead">
+                    Cobertura
+                    {earliestYear !== null ? (
+                      <>
+                        <button
+                          type="button"
+                          aria-label="Año anterior"
+                          disabled={year <= Math.min(earliestYear, currentYear)}
+                          onClick={() => setYear(year - 1)}
+                        >
+                          ‹
+                        </button>
+                        <span data-testid="cov-year">{year}</span>
+                        <button
+                          type="button"
+                          aria-label="Año siguiente"
+                          disabled={year >= currentYear}
+                          onClick={() => setYear(year + 1)}
+                        >
+                          ›
+                        </button>
+                      </>
+                    ) : (
+                      <span data-testid="cov-year">{year}</span>
+                    )}
+                  </span>
+                </th>
                 <th className="ak-hidem">Último listado</th>
                 <th className="ak-hidem">Documentos guardados</th>
                 <th />
@@ -308,7 +535,7 @@ function ClientesInner() {
                   </td>
                 </tr>
               ) : (
-                pageRows.map((r) => <ClientRow key={r.client.id} row={r} />)
+                pageRows.map((r) => <ClientRow key={r.client.id} row={r} year={year} />)
               )}
             </tbody>
           </table>

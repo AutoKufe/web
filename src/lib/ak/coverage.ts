@@ -188,6 +188,57 @@ export function last12Months(
   return out;
 }
 
+/**
+ * January to December of one calendar year, filled from the coverage
+ * response. Months the backend did not report come back as `sin_listado`,
+ * so every client's strip shows the same year.
+ */
+export function yearMonths(months: CoverageMonth[], year: number): CoverageMonth[] {
+  const byMonth = new Map(months.map((m) => [m.month, m]));
+  const out: CoverageMonth[] = [];
+  for (let i = 1; i <= 12; i++) {
+    const key = `${year}-${String(i).padStart(2, "0")}`;
+    out.push(
+      byMonth.get(key) ?? {
+        month: key,
+        status: "sin_listado",
+        stored: 0,
+        expected: 0,
+        listing_count: 0,
+        last_listing_at: null,
+        missing_from_newest: 0,
+      },
+    );
+  }
+  return out;
+}
+
+/** Earliest calendar year any listing of this coverage reaches, or null. */
+export function earliestListingYear(coverage: Coverage | undefined): number | null {
+  let year: number | null = null;
+  for (const m of coverage?.months || []) {
+    if (m.listing_count > 0 || m.stored > 0) {
+      const y = monthYear(m.month);
+      if (year === null || y < year) year = y;
+    }
+  }
+  for (const l of coverage?.listings || []) {
+    const y = parseInt(l.start_date.slice(0, 4), 10);
+    if (Number.isFinite(y) && (year === null || y < year)) year = y;
+  }
+  return year;
+}
+
+/** Compact date for tables, e.g. "3 dic 2026". */
+export function formatShortDate(iso: string | null | undefined): string {
+  if (!iso) return "—";
+  const d = /^\d{4}-\d{2}-\d{2}$/.test(iso)
+    ? new Date(`${iso}T00:00:00`)
+    : new Date(iso);
+  if (Number.isNaN(d.getTime())) return "—";
+  return `${d.getDate()} ${MONTHS_SHORT[d.getMonth()]} ${d.getFullYear()}`;
+}
+
 /** Label for the window a 12-month strip covers, e.g. "ene – dic 2026". */
 export function stripRangeLabel(months: CoverageMonth[]): string {
   if (months.length === 0) return "";

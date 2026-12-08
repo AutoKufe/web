@@ -275,6 +275,104 @@
   font-weight: 400;
 }
 
+/* Clients table: the whole row is the link, columns split by light lines. */
+.ak-clients th + th,
+.ak-clients td + td {
+  border-left: 1px solid color-mix(in srgb, var(--line) 50%, transparent);
+}
+.ak-clients th:first-child {
+  width: 320px;
+}
+.ak-clients td.cl {
+  max-width: 320px;
+  overflow-wrap: anywhere;
+}
+.ak-clients .nm {
+  color: inherit;
+  text-decoration: none;
+}
+.ak-clients tr.click:hover td {
+  background: #e8ddc2;
+}
+.ak-clients tr.click:focus-visible {
+  outline: none;
+}
+.ak-clients tr.click:focus-visible td {
+  background: #e8ddc2;
+  box-shadow: inset 0 2px 0 var(--ink), inset 0 -2px 0 var(--ink);
+}
+.ak-clients td.act {
+  width: 44px;
+  text-align: right;
+  white-space: nowrap;
+}
+.ak-covhead {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.ak-covhead button {
+  font: inherit;
+  font-size: 15px;
+  line-height: 1;
+  color: var(--ink);
+  background: none;
+  border: 1px solid transparent;
+  padding: 1px 6px;
+  cursor: pointer;
+}
+.ak-covhead button:hover:not(:disabled) {
+  border-color: var(--line);
+  background: #fbf3dc;
+}
+.ak-covhead button:disabled {
+  color: var(--line);
+  cursor: default;
+}
+.ak-rowmenu {
+  position: relative;
+  display: inline-block;
+}
+.ak-rowmenu-btn {
+  font: 700 18px/1 var(--font-dm-mono), monospace;
+  color: var(--ink);
+  background: none;
+  border: 1px solid transparent;
+  width: 32px;
+  height: 30px;
+  cursor: pointer;
+}
+.ak-rowmenu-btn:hover,
+.ak-rowmenu-btn[aria-expanded='true'] {
+  background: var(--paper);
+  border-color: var(--ink);
+}
+.ak-rowmenu-list {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 4px);
+  z-index: 20;
+  min-width: 210px;
+  background: #fffaf0;
+  border: 1.5px solid var(--ink);
+  box-shadow: 4px 4px 0 var(--ink);
+  padding: 4px 0;
+  text-align: left;
+}
+.ak-rowmenu-list a {
+  display: block;
+  padding: 9px 14px;
+  font-size: 14px;
+  color: var(--ink);
+  text-decoration: none;
+  white-space: nowrap;
+}
+.ak-rowmenu-list a:hover,
+.ak-rowmenu-list a:focus-visible {
+  background: var(--mango);
+  outline: none;
+}
+
 /* ---------------- post-it ---------------- */
 .ak-postit {
   position: relative;
