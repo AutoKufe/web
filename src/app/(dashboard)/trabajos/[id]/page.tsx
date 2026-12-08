@@ -2,7 +2,7 @@
 
 import { useState, use } from "react";
 import Link from "next/link";
-import { apiClient, ApiError } from "@/lib/api/client";
+import { ApiError } from "@/lib/api/client";
 import {
   Card,
   CardContent,
@@ -18,7 +18,6 @@ import { Label } from "@/components/ui/label";
 import {
   ArrowLeft,
   RefreshCw,
-  Download,
   CheckCircle2,
   Clock,
   XCircle,
@@ -35,11 +34,11 @@ import { toast } from "sonner";
 import {
   useJob,
   useEntity,
+  useClients,
   useCancelJob,
   useMarkJobAsFailed,
   useProvideToken,
 } from "@/lib/query";
-import { SpreadsheetWindow } from "@/components/ak/spreadsheet-window";
 import { JOBS_LABEL } from "@/lib/ak/labels";
 import { runningJobPercent } from "@/lib/ak/progress";
 
@@ -182,6 +181,9 @@ export default function JobDetailPage({
 
   // Get entity data from cache or fetch if needed
   const { data: entity } = useEntity(job?.entity_id);
+  const { clients } = useClients();
+  const clientCode =
+    clients.find((c) => c.id === job?.entity_id)?.code || null;
 
   // Mutations
   const cancelMutation = useCancelJob();
@@ -270,32 +272,6 @@ export default function JobDetailPage({
     }
   };
 
-  const handleDownload = async () => {
-    if (!job) return;
-
-    try {
-      const result = await apiClient.downloadExcel(job.id);
-
-      if (!result.success || !result.blob) {
-        toast.error(result.error || "Error al descargar el archivo");
-        return;
-      }
-
-      const url = window.URL.createObjectURL(result.blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = result.filename || `${job.job_name}.xlsx`;
-      document.body.appendChild(a);
-      a.click();
-      window.URL.revokeObjectURL(url);
-      document.body.removeChild(a);
-      toast.success("Archivo descargado correctamente");
-    } catch (error) {
-      console.error("Error descargando Excel:", error);
-      toast.error("Error al descargar el archivo");
-    }
-  };
-
   if (isLoading) {
     return (
       <div className="max-w-4xl mx-auto space-y-6">
@@ -342,8 +318,8 @@ export default function JobDetailPage({
                     Reintentar
                   </Button>
                 )}
-                <Link href="/trabajos">
-                  <Button>Volver a Lista de Trabajos</Button>
+                <Link href="/clientes">
+                  <Button>Volver a Tus clientes</Button>
                 </Link>
               </div>
             </div>
@@ -352,6 +328,15 @@ export default function JobDetailPage({
       </div>
     );
   }
+
+  const startMonth = job.date_range?.start_date?.slice(0, 7);
+  const endMonth = job.date_range?.end_date?.slice(0, 7);
+  const generateExcelHref = clientCode
+    ? `/generar-excel?${new URLSearchParams({
+        cliente: clientCode,
+        ...(startMonth && endMonth ? { desde: startMonth, hasta: endMonth } : {}),
+      }).toString()}`
+    : "/generar-excel";
 
   const isActiveJob = [
     "processing",
@@ -365,7 +350,7 @@ export default function JobDetailPage({
       {/* Header */}
       <div className="flex items-center justify-between">
         <div className="flex items-center gap-4">
-          <Link href="/trabajos">
+          <Link href="/clientes">
             <Button variant="ghost" size="icon">
               <ArrowLeft className="h-4 w-4" />
             </Button>
@@ -418,12 +403,6 @@ export default function JobDetailPage({
               )}
             </>
           )}
-          {job.status === "completed" && (
-            <Button className="gap-2" onClick={handleDownload}>
-              <Download className="h-4 w-4" />
-              Descargar Excel
-            </Button>
-          )}
         </div>
       </div>
 
@@ -432,7 +411,7 @@ export default function JobDetailPage({
         <div className="ak-how" style={{ marginTop: 0, maxWidth: "none" }}>
           Puedes cerrar esta página: el trabajo sigue corriendo en el servidor
           y lo encuentras de nuevo en{" "}
-          <Link href="/descargas" className="ak-link">
+          <Link href="/clientes" className="ak-link">
             {JOBS_LABEL}
           </Link>
           .
@@ -629,26 +608,18 @@ export default function JobDetailPage({
         </Card>
       )}
 
-      {/* In-page Excel preview, same as the one Generar Excel showed inline */}
+      {/* Excels are made on demand from the stored documents, never kept per download */}
       {job.status === "completed" && (
-        <div>
-          <div className="ak-row">
-            <h2 className="ak-h2">Tu Excel</h2>
-            <span className="ak-sp" />
-            <span
-              className="ak-mono"
-              style={{ fontSize: 12, color: "var(--mute)" }}
-            >
-              ábrelo aquí mismo, sin descargarlo
-            </span>
-          </div>
-          <div style={{ marginTop: 12 }}>
-            <SpreadsheetWindow
-              jobId={job.id}
-              fileName={`${job.job_name}.xlsx`}
-              height={460}
-            />
-          </div>
+        <div className="ak-row">
+          <Link className="ak-link" href={generateExcelHref}>
+            Generar Excel de este periodo
+          </Link>
+          <span
+            className="ak-mono"
+            style={{ fontSize: 12, color: "var(--mute)" }}
+          >
+            con los documentos ya guardados de este cliente
+          </span>
         </div>
       )}
 

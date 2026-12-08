@@ -73,7 +73,7 @@ const ingresos = sheets.find((s) => s.name === "Ingresos");
 if (!ingresos) throw new Error('the preview did not produce a sheet named "Ingresos"');
 
 // B3 = column index 1, row index 2.
-const cell = ingresos.rows[2][1];
+const cell = ingresos.row(2)[1];
 const html = renderToStaticMarkup(jsx(mod.CellContent, { cell, unclipped: true }));
 
 const failures = [];
@@ -91,7 +91,7 @@ if (!html.includes(cell.text)) failures.push("the cell text is gone from the ren
 
 // A3 ("Factura electronica") carries no hyperlink: it must stay plain text.
 const plainHtml = renderToStaticMarkup(
-  jsx(mod.CellContent, { cell: ingresos.rows[2][0], unclipped: true }),
+  jsx(mod.CellContent, { cell: ingresos.row(2)[0], unclipped: true }),
 );
 if (/<a/.test(plainHtml)) failures.push(`Ingresos!A3 carries no hyperlink but rendered ${plainHtml}`);
 

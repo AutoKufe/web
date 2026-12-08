@@ -14,7 +14,7 @@ import { prioritizeCoverage, releaseCoveragePriority, withCoverageSlot } from "@
 import { queryKeys } from "../keys";
 import { gcTime, staleTime, refetchInterval, ACTIVE_JOB_STATUSES } from "../config";
 import { useEntities, type Entity } from "./use-entities";
-import type { Coverage, CoverageMonth, CoverageStatus } from "@/lib/ak/coverage";
+import { classifyMonth, type Coverage, type CoverageMonth } from "@/lib/ak/coverage";
 
 export interface Client extends Omit<Entity, "code"> {
   /**
@@ -79,7 +79,7 @@ export function useCoverage(
         timezone: data.timezone,
         months: (data.months || []).map((m) => ({
           ...m,
-          status: m.status as CoverageStatus,
+          status: classifyMonth(m),
         })) as CoverageMonth[],
         listings: data.listings || [],
       };

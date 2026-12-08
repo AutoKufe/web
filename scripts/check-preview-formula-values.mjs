@@ -82,7 +82,7 @@ async function preview(buffer) {
 
 /** The text the preview renders for a cell, through its own cell renderer. */
 function renderedText(sheet, computed, r, c) {
-  const cell = sheet.rows[r]?.[c];
+  const cell = sheet.row ? (r < sheet.rowCount ? sheet.row(r)[c] : undefined) : sheet.rows[r]?.[c];
   if (!cell) return { cell: undefined, text: "" };
   const html = renderToStaticMarkup(
     jsx(mod.CellContent, {

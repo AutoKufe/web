@@ -162,9 +162,9 @@ function DescargarInner() {
       toast.success(
         created === 1 ? 'Descarga iniciada' : `${created} descargas iniciadas`,
       )
-      // One job: its own progress page. Several: the list that shows them all.
+      // One job: its own progress page. Several: the clients list, which shows them all.
       router.push(
-        created === 1 && createdIds[0] ? `/trabajos/${createdIds[0]}` : '/descargas',
+        created === 1 && createdIds[0] ? `/trabajos/${createdIds[0]}` : '/clientes',
       )
     }
   }
@@ -185,7 +185,7 @@ function DescargarInner() {
           </>
         ) : (
           <>
-            <Link href="/dashboard">Inicio</Link> / descargar
+            <Link href="/clientes">Clientes</Link> / descargar
           </>
         )}
       </div>

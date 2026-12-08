@@ -1,30 +1,16 @@
 'use client'
 
 import { useEffect, useState } from 'react'
-import { useRouter, usePathname } from 'next/navigation'
+import { useRouter } from 'next/navigation'
 import Link from 'next/link'
 import { useAuth } from '@/lib/auth/context'
 import { useClients, useSubscription } from '@/lib/query'
 import { NotificationBell } from '@/components/notification-bell'
-import { JOBS_LABEL } from '@/lib/ak/labels'
-
-// Nav of the client-centric app (docs/ideas/app-ia-redesign.md).
-// `match` decides which tab is lit for the screens that hang off a section.
-const navigation = [
-  { name: 'Inicio', href: '/dashboard', match: ['/dashboard'] },
-  {
-    name: 'Clientes',
-    href: '/clientes',
-    match: ['/clientes', '/generar-excel', '/descargar-documentos'],
-  },
-  { name: JOBS_LABEL, href: '/descargas', match: ['/descargas', '/trabajos'] },
-  { name: 'Cuenta', href: '/profile', match: ['/profile'] },
-]
+import { NavProgress } from '@/components/nav/nav-progress'
 
 function DashboardContent({ children }: { children: React.ReactNode }) {
   const { user, loading, signOut } = useAuth()
   const router = useRouter()
-  const pathname = usePathname()
   const { clients } = useClients()
   const { data: subscription } = useSubscription()
   const [menuOpen, setMenuOpen] = useState(false)
@@ -54,23 +40,12 @@ function DashboardContent({ children }: { children: React.ReactNode }) {
 
   return (
     <div className="ak" style={{ minHeight: '100vh', background: 'var(--paper)' }}>
+      <NavProgress />
       <header className="ak-bar">
         <div className="in">
-          <Link className="ak-brand" href="/dashboard">
+          <Link className="ak-brand" href="/clientes">
             AutoKufe
           </Link>
-          <nav className="ak-nav">
-            {navigation.map((item) => {
-              const active = item.match.some(
-                (m) => pathname === m || pathname.startsWith(m + '/'),
-              )
-              return (
-                <Link key={item.name} href={item.href} className={active ? 'on' : undefined}>
-                  {item.name}
-                </Link>
-              )
-            })}
-          </nav>
           <div className="ak-acct">
             {user.email}
             <br />
@@ -82,6 +57,9 @@ function DashboardContent({ children }: { children: React.ReactNode }) {
             ) : null}
             {realClients} {realClients === 1 ? 'cliente' : 'clientes'}
           </div>
+          <Link className="ak-cta" href="/descargar-documentos">
+            Subir listados
+          </Link>
           <NotificationBell />
           <div style={{ position: 'relative' }}>
             <button

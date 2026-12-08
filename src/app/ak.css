@@ -255,6 +255,18 @@
   border-bottom: 1px solid var(--line);
   vertical-align: middle;
 }
+/* "Listados subidos" on the client page: one row per distinct listing */
+.ak-lst {
+  margin-top: 34px;
+  max-width: 640px;
+}
+.ak-lst-n {
+  color: var(--mute);
+}
+.ak-lst-more {
+  margin-top: 12px;
+  cursor: pointer;
+}
 .ak-tbl tr.click {
   cursor: pointer;
 }
@@ -273,6 +285,104 @@
   color: var(--mute);
   margin-top: 2px;
   font-weight: 400;
+}
+
+/* Clients table: the whole row is the link, columns split by light lines. */
+.ak-clients th + th,
+.ak-clients td + td {
+  border-left: 1px solid color-mix(in srgb, var(--line) 50%, transparent);
+}
+.ak-clients th:first-child {
+  width: 320px;
+}
+.ak-clients td.cl {
+  max-width: 320px;
+  overflow-wrap: anywhere;
+}
+.ak-clients .nm {
+  color: inherit;
+  text-decoration: none;
+}
+.ak-clients tr.click:hover td {
+  background: #e8ddc2;
+}
+.ak-clients tr.click:focus-visible {
+  outline: none;
+}
+.ak-clients tr.click:focus-visible td {
+  background: #e8ddc2;
+  box-shadow: inset 0 2px 0 var(--ink), inset 0 -2px 0 var(--ink);
+}
+.ak-clients td.act {
+  width: 44px;
+  text-align: right;
+  white-space: nowrap;
+}
+.ak-covhead {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.ak-covhead button {
+  font: inherit;
+  font-size: 15px;
+  line-height: 1;
+  color: var(--ink);
+  background: none;
+  border: 1px solid transparent;
+  padding: 1px 6px;
+  cursor: pointer;
+}
+.ak-covhead button:hover:not(:disabled) {
+  border-color: var(--line);
+  background: #fbf3dc;
+}
+.ak-covhead button:disabled {
+  color: var(--line);
+  cursor: default;
+}
+.ak-rowmenu {
+  position: relative;
+  display: inline-block;
+}
+.ak-rowmenu-btn {
+  font: 700 18px/1 var(--font-dm-mono), monospace;
+  color: var(--ink);
+  background: none;
+  border: 1px solid transparent;
+  width: 32px;
+  height: 30px;
+  cursor: pointer;
+}
+.ak-rowmenu-btn:hover,
+.ak-rowmenu-btn[aria-expanded='true'] {
+  background: var(--paper);
+  border-color: var(--ink);
+}
+.ak-rowmenu-list {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 4px);
+  z-index: 20;
+  min-width: 210px;
+  background: #fffaf0;
+  border: 1.5px solid var(--ink);
+  box-shadow: 4px 4px 0 var(--ink);
+  padding: 4px 0;
+  text-align: left;
+}
+.ak-rowmenu-list a {
+  display: block;
+  padding: 9px 14px;
+  font-size: 14px;
+  color: var(--ink);
+  text-decoration: none;
+  white-space: nowrap;
+}
+.ak-rowmenu-list a:hover,
+.ak-rowmenu-list a:focus-visible {
+  background: var(--mango);
+  outline: none;
 }
 
 /* ---------------- post-it ---------------- */
@@ -381,6 +491,10 @@
   color: var(--coral) !important;
   outline: 1.5px solid var(--coral);
   outline-offset: -1.5px;
+}
+.c-nada {
+  background: var(--coral);
+  color: #fff !important;
 }
 .c-listado_viejo {
   background: repeating-linear-gradient(135deg, #f6c9bd 0 4px, #fbe9e3 4px 8px);
@@ -856,6 +970,19 @@
   flex: 1;
   min-height: 0;
 }
+.ak-win.upd-on .grid {
+  opacity: 0.45;
+  transition: opacity 0.15s;
+}
+.ak-win .tb .upd {
+  font-size: 12px;
+  color: #217346;
+  font-style: italic;
+}
+.ak-win .tb button:disabled {
+  opacity: 0.6;
+  cursor: progress;
+}
 .ak-win table {
   border-collapse: separate;
   border-spacing: 0;
@@ -1221,5 +1348,154 @@
   }
   .ak-brand {
     font-size: 18px;
+  }
+}
+
+/* ---------------- clients table controls ---------------- */
+.ak-ctl {
+  display: flex;
+  gap: 14px;
+  align-items: center;
+  flex-wrap: wrap;
+  margin-top: 22px;
+}
+.ak-ctl .q {
+  width: 300px;
+}
+.ak-ctl .ak-seg {
+  margin-top: 0;
+}
+.ak-ctl .srt {
+  display: inline-flex;
+  gap: 8px;
+  align-items: center;
+  font-size: 12px;
+  text-transform: uppercase;
+  letter-spacing: 1px;
+  color: #3d4b45;
+}
+.ak-pager {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  margin-top: 14px;
+  font-size: 13px;
+}
+.ak-pager .ak-ghost {
+  padding: 6px 12px;
+  font-size: 13px;
+}
+.ak-today {
+  width: 320px;
+}
+/* Download progress inside a client row, above its coverage strip. */
+.ak-crow-prog {
+  margin-bottom: 10px;
+  max-width: 520px;
+}
+.ak-crow-prog .t {
+  display: flex;
+  gap: 10px;
+  align-items: baseline;
+  font-family: var(--font-dm-mono), monospace;
+  font-size: 13px;
+}
+.ak-crow-prog .t .n {
+  background: var(--mango);
+  color: var(--green);
+  padding: 1px 6px;
+  font-size: 11.5px;
+}
+.ak-crow-prog .ak-track {
+  margin-top: 5px;
+}
+.ak-crow-prog .s {
+  font-family: var(--font-dm-mono), monospace;
+  font-size: 12px;
+  color: var(--mute);
+  margin-top: 5px;
+}
+/* The one upload action, in the top bar. */
+.ak-bar .ak-cta {
+  padding: 8px 14px;
+  font-size: 14px;
+  white-space: nowrap;
+}
+@media (max-width: 860px) {
+  .ak-ctl .q {
+    width: 100%;
+  }
+  .ak-today {
+    width: auto;
+  }
+  .ak-bar .ak-cta {
+    margin-left: auto;
+  }
+}
+
+/* ---------------- navigation feedback ---------------- */
+.ak-navbar {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 3px;
+  z-index: 100;
+  pointer-events: none;
+  overflow: hidden;
+  opacity: 0;
+  transition: opacity 0.2s ease;
+}
+.ak-navbar[data-active='true'] {
+  opacity: 1;
+  transition: none;
+}
+.ak-navbar::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 40%;
+  background: var(--mango);
+  box-shadow: 0 0 8px rgba(255, 201, 60, 0.7);
+  animation: ak-navbar 1.1s ease-in-out infinite;
+}
+@keyframes ak-navbar {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(250%);
+  }
+}
+.ak-loading {
+  display: grid;
+  gap: 14px;
+}
+.ak-loading .sk {
+  background: linear-gradient(90deg, #ebe3cf 25%, #e2d8c0 37%, #ebe3cf 63%);
+  background-size: 400% 100%;
+  animation: ak-shimmer 1.3s ease-in-out infinite;
+}
+.ak-loading .sk.h1 {
+  height: 44px;
+  width: min(420px, 70%);
+}
+.ak-loading .sk.ln {
+  height: 14px;
+  width: min(300px, 50%);
+}
+.ak-loading .sk.blk {
+  height: 260px;
+  margin-top: 12px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .ak-navbar::before {
+    animation: none;
+    width: 100%;
+  }
+  .ak-loading .sk {
+    animation: none;
   }
 }

@@ -1,11 +1,14 @@
 'use client'
 
-import { Suspense, useEffect, useMemo, useState } from 'react'
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import Link from 'next/link'
 import { useRouter, useSearchParams } from 'next/navigation'
 import { toast } from 'sonner'
 import { CoverageStrip } from '@/components/ak'
+import { SpreadsheetWindow } from '@/components/ak/spreadsheet-window'
+import { useAuth } from '@/lib/auth/context'
 import { useClients, useCoverage, useCreateJob } from '@/lib/query'
+import { useExcelBuilder, type BuildInput, type FetchProgress } from '@/lib/ak/use-excel-builder'
 import {
   MONTHS_LONG,
   STATUS_LABEL,
@@ -17,24 +20,53 @@ import {
 } from '@/lib/ak/coverage'
 
 type Category = 'ingresos' | 'egresos' | 'nominas'
+type Consolidation = 'total' | 'month' | 'week'
+
+/** Page chips to the engine's category names. */
+const ENGINE_CATEGORY: Record<Category, string> = {
+  ingresos: 'income',
+  egresos: 'expenses',
+  nominas: 'payrolls',
+}
+
+/** Consolidado to the engine's interval (Core `_parse_consolidation` format). */
+const ENGINE_INTERVAL: Record<Consolidation, string> = {
+  total: 'total',
+  month: '1_months',
+  week: '1_weeks',
+}
+
+/** Wait after the last input change before rebuilding a shown Excel. */
+const REBUILD_DELAY_MS = 400
 
 function GenerarInner() {
   const params = useSearchParams()
   const router = useRouter()
   const { clients } = useClients()
   const createJob = useCreateJob()
+  const { signOut } = useAuth()
+  const onSessionExpired = useCallback(() => {
+    toast.error('Tu sesión expiró. Vuelve a iniciar sesión.')
+    void signOut()
+  }, [signOut])
+  const builder = useExcelBuilder({ onSessionExpired })
+  const [started, setStarted] = useState(false)
+  const lastBuiltKey = useRef<string | null>(null)
 
   const [code, setCode] = useState<string>(params.get('cliente') || '')
-  const [mode, setMode] = useState<'all' | 'pick'>(params.get('mes') ? 'pick' : 'all')
-  const [from, setFrom] = useState(params.get('mes') || '')
-  const [to, setTo] = useState(params.get('mes') || '')
+  // Preselection from the URL: ?mes=YYYY-MM (one month) or ?desde=&hasta= (a range).
+  const initialFrom = params.get('desde') || params.get('mes') || ''
+  const initialTo = params.get('hasta') || params.get('mes') || initialFrom
+  const [mode, setMode] = useState<'all' | 'pick'>(initialFrom ? 'pick' : 'all')
+  const [from, setFrom] = useState(initialFrom)
+  const [to, setTo] = useState(initialTo)
   const [jobType, setJobType] = useState<'formularios' | 'detallado'>('formularios')
   const [categories, setCategories] = useState<Category[]>([
     'ingresos',
     'egresos',
     'nominas',
   ])
-  const [consolidation, setConsolidation] = useState<'total' | 'month' | 'week'>('total')
+  const [consolidation, setConsolidation] = useState<Consolidation>('total')
 
   useEffect(() => {
     if (!code) {
@@ -79,12 +111,61 @@ function GenerarInner() {
         )
       : '—'
 
+  const buildInput: BuildInput | null =
+    client?.code && range && categories.length > 0
+      ? {
+          entityCode: client.code,
+          params: {
+            start: firstDayOf(range.start),
+            end: lastDayOf(range.end),
+            categories: (['ingresos', 'egresos', 'nominas'] as Category[])
+              .filter((c) => categories.includes(c))
+              .map((c) => ENGINE_CATEGORY[c]),
+            consolidationInterval: ENGINE_INTERVAL[consolidation],
+            jobType,
+            isIvaResponsible: client.is_iva_responsible === true,
+            reportName: fileName.replace(/\.xlsx$/, ''),
+            listadoSheet: 'Listado',
+          },
+          monthDocs: Object.fromEntries(months.map((m) => [m.month, Math.max(m.stored, m.expected)])),
+        }
+      : null
+  // Keyed by what changes the workbook; a coverage refetch alone does not rebuild.
+  const buildKey = buildInput
+    ? JSON.stringify({ entityCode: buildInput.entityCode, params: buildInput.params })
+    : null
+
+  // Once a first Excel exists, any input change rebuilds it on its own.
+  // Keyed by the inputs' text so a re-render with equal inputs keeps the timer.
+  const { build } = builder
+  const inputRef = useRef(buildInput)
+  useEffect(() => {
+    inputRef.current = buildInput
+  })
+  useEffect(() => {
+    if (!started || !buildKey || buildKey === lastBuiltKey.current) return
+    const timer = setTimeout(() => {
+      if (!inputRef.current) return
+      lastBuiltKey.current = buildKey
+      build(inputRef.current)
+    }, REBUILD_DELAY_MS)
+    return () => clearTimeout(timer)
+  }, [started, buildKey, build])
+
   const toggleCategory = (c: Category) =>
     setCategories((prev) =>
       prev.includes(c) ? prev.filter((x) => x !== c) : [...prev, c],
     )
 
-  const generate = async () => {
+  const generate = () => {
+    if (!buildInput) return
+    lastBuiltKey.current = buildKey
+    setStarted(true)
+    build(buildInput)
+  }
+
+  /** Server-side job, for periods with documents the browser cannot read yet. */
+  const generateAsJob = async () => {
     if (!client || !range) return
     try {
       const result = await createJob.mutateAsync({
@@ -111,6 +192,9 @@ function GenerarInner() {
       toast.error(err instanceof Error ? err.message : 'No se pudo generar el Excel')
     }
   }
+
+  const showPreview = started && !!builder.workbook
+  const firstBuild = builder.building && !builder.workbook
 
   return (
     <section>
@@ -139,6 +223,7 @@ function GenerarInner() {
               setCode(e.target.value)
               setFrom('')
               setTo('')
+              builder.reset()
             }}
             style={{ marginTop: 10, width: '100%', maxWidth: 420 }}
           >
@@ -300,13 +385,61 @@ function GenerarInner() {
           <button
             className="ak-cta"
             type="button"
-            disabled={!client || !range || categories.length === 0 || createJob.isPending}
+            disabled={!buildInput || firstBuild || createJob.isPending}
             onClick={generate}
           >
-            {createJob.isPending ? 'Generando…' : 'Generar Excel'}
+            {firstBuild ? 'Armando tu Excel...' : 'Generar Excel'}
           </button>
+          {firstBuild ? <BuildStage progress={builder.progress} /> : null}
         </div>
+
+        {started && builder.error ? (
+          <div className="ak-warn" role="alert">
+            {builder.error.message}
+            {builder.error.kind === 'missing' ? (
+              <>
+                {' '}
+                <button
+                  type="button"
+                  className="ak-link"
+                  disabled={createJob.isPending}
+                  onClick={generateAsJob}
+                >
+                  {createJob.isPending ? 'Creando trabajo...' : 'Generar como trabajo'}
+                </button>
+              </>
+            ) : null}
+            {builder.error.kind === 'error' ||
+            builder.error.kind === 'http' ||
+            (builder.error.kind === 'too-big' && !builder.error.beforeStart) ||
+            builder.error.kind === 'download' ? (
+              <>
+                {' '}
+                <button
+                  type="button"
+                  className="ak-link"
+                  onClick={() => (builder.error?.kind === 'download' ? builder.download(fileName) : generate())}
+                >
+                  Reintentar
+                </button>
+              </>
+            ) : null}
+          </div>
+        ) : null}
       </div>
+
+      {showPreview && builder.workbook ? (
+        <div style={{ marginTop: 22 }}>
+          <SpreadsheetWindow
+            workbook={builder.workbook}
+            fileName={fileName}
+            height={520}
+            updating={builder.building}
+            downloading={builder.downloading || builder.preparing}
+            onDownload={() => builder.download(fileName)}
+          />
+        </div>
+      ) : null}
     </section>
   )
 }
@@ -316,5 +449,26 @@ export default function GenerarExcelPage() {
     <Suspense fallback={<p className="ak-mono">Cargando…</p>}>
       <GenerarInner />
     </Suspense>
+  )
+}
+
+/** First-build status line: which stage it is in, with a seconds counter so a long stage never looks frozen. */
+function BuildStage({ progress }: { progress: FetchProgress | null }) {
+  const [seconds, setSeconds] = useState(0)
+  useEffect(() => {
+    const started = Date.now()
+    const timer = setInterval(() => setSeconds(Math.floor((Date.now() - started) / 1000)), 1000)
+    return () => clearInterval(timer)
+  }, [])
+  const stage =
+    progress?.phase === 'build'
+      ? 'Armando el Excel...'
+      : progress && progress.total > 1
+        ? `Trayendo documentos: parte ${Math.min(progress.done + 1, progress.total)} de ${progress.total}`
+        : 'Trayendo documentos...'
+  return (
+    <span className="ak-mono" role="status" style={{ fontSize: 13, color: 'var(--mute)' }}>
+      {stage} {seconds > 0 ? `${seconds} s` : ''}
+    </span>
   )
 }
