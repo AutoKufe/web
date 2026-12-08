@@ -486,7 +486,7 @@ interface PrebuiltProps extends CommonProps {
   jobId?: undefined;
   workbook: PrebuiltWorkbook;
   onDownload: () => void;
-  /** The file for "Descargar" is being made. */
+  /** The file for "Descargar" is being made: the button reads "Preparando archivo…" and is disabled. */
   downloading?: boolean;
   /** A newer workbook is being built: the one shown is dimmed until it arrives. */
   updating?: boolean;
@@ -650,7 +650,7 @@ export function SpreadsheetWindow(props: Props) {
         <span className="fnm">{title}</span>
         {updating ? <span className="upd">Actualizando...</span> : null}
         <button type="button" onClick={download} disabled={!!prebuilt?.downloading}>
-          {prebuilt?.downloading ? "Preparando..." : "Descargar"}
+          {prebuilt?.downloading ? "Preparando archivo…" : "Descargar"}
         </button>
         <button type="button" onClick={() => (big ? closeBig() : setBig(true))}>
           {big ? "Cerrar ✕" : "Abrir en grande ⤢"}
