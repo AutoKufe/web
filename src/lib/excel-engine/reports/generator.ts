@@ -528,6 +528,15 @@ function flatOf(resumen: Doc, globalHasAiu: boolean, globalNeedsDivisa: boolean,
   );
 }
 
+/**
+ * A failed Exogena step fails the whole build: a workbook silently missing its
+ * F sheets would look complete to the user.
+ */
+function exogenaError(step: string, error: unknown): Error {
+  const detail = error instanceof Error ? error.message : String(error);
+  return new Error(`Exogena ${step} could not be built: ${detail}`, { cause: error });
+}
+
 /** organize_excel_data: classifies the documents and writes every sheet into a new writer. */
 export function organizeExcelData(input: OrganizeInput): StreamingExcelWriter | null {
   const { fe, ne, fr, nr } = input;
@@ -727,8 +736,8 @@ export function organizeExcelData(input: OrganizeInput): StreamingExcelWriter | 
       exoRecords["1007"] = generate1007Records(emitido);
       exoRecords["1001"] = generate1001Records(recibido, ratio);
       exoRecords["1005"] = generate1005Records(recibido, ratio);
-    } catch {
-      // Exogena generation is non-blocking, as in Python.
+    } catch (error) {
+      throw exogenaError("formats", error);
     }
   }
 
@@ -788,8 +797,8 @@ export function organizeExcelData(input: OrganizeInput): StreamingExcelWriter | 
   if (anyExogena && input.jobType !== "detallado") {
     try {
       writeExogenaSheets(writer.workbook, exoRecords);
-    } catch {
-      // Non-blocking, as in Python.
+    } catch (error) {
+      throw exogenaError("sheets", error);
     }
   }
   return writer;
