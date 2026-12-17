@@ -226,7 +226,8 @@ export interface MissingOptions {
  * build_workbook: workbook spec v1 (SpecWorkbook.toDict) for a range of stored data.
  * Throws MissingRecordsError when a selected document has no stored record, unless
  * a server job already tried every such document: then they are left out, reported
- * through onOmitted and marked "not_stored" in the listing sheet.
+ * through onOmitted. They have no discard reason, so the listing sheet paints
+ * their rows red as lost.
  */
 export function buildWorkbookSpec(excelData: ExcelData, params: WorkbookParams, options?: MissingOptions): unknown {
   const start = parseDay(params.start);
@@ -262,7 +263,6 @@ export function buildWorkbookSpec(excelData: ExcelData, params: WorkbookParams, 
     if (!options || !missing.every(options.wasAttempted)) throw new MissingRecordsError(missing);
     for (const id of missing) {
       pending.delete(id);
-      discarded.set(id, { reason: "not_stored", row: infoDocs.get(id)?.excel_row ?? 0 });
     }
     options.onOmitted(missing.length);
   }

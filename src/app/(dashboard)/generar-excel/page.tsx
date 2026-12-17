@@ -442,7 +442,7 @@ function GenerarInner() {
             <div className="ak-warn" role="alert" style={{ marginBottom: 12 }}>
               <b>Se dejaron fuera {builder.omitted} documentos:</b> siguen sin poder leerse
               después del trabajo en el servidor. Este Excel no los suma; quedan marcados
-              como &quot;Sin descargar&quot; en la hoja Listado.
+              como filas rojas en la hoja Listado.
             </div>
           ) : null}
           <SpreadsheetWindow

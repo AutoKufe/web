@@ -116,7 +116,7 @@ await check("second_attempt", async () => {
         wasAttempted: (d) => tried.has(memo.docKey(d)),
         onOmitted: (n) => (omitted = n),
       });
-      return { omitted, egresos: amounts(spec, "Egresos") };
+      return { omitted, egresos: amounts(spec, "Egresos"), sheets: JSON.stringify(spec) };
     } catch (error) {
       if (!(error instanceof MissingRecordsError)) throw error;
       return { missing: error.missing };
@@ -134,7 +134,10 @@ await check("second_attempt", async () => {
     running.missing?.length === 1 &&
     second.omitted === 1 &&
     String(second.egresos) === "50000" &&
-    other.size === 0;
+    other.size === 0 &&
+    second.sheets.includes("Perdido") &&
+    second.sheets.includes("#FF5050") &&
+    !second.sheets.includes("Sin descargar");
   return [ok, `first missing=${first.missing?.length} running missing=${running.missing?.length} after job omitted=${second.omitted}`];
 });
 
