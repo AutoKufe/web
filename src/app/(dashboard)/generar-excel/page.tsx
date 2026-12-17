@@ -2,12 +2,14 @@
 
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import Link from 'next/link'
-import { useRouter, useSearchParams } from 'next/navigation'
+import { useSearchParams } from 'next/navigation'
 import { toast } from 'sonner'
 import { CoverageStrip } from '@/components/ak'
 import { SpreadsheetWindow } from '@/components/ak/spreadsheet-window'
 import { useAuth } from '@/lib/auth/context'
 import { useClients, useCoverage, useCreateJob } from '@/lib/query'
+import { ACTIVE_JOB_STATUSES } from '@/lib/query/config'
+import { apiClient } from '@/lib/api/client'
 import { useExcelBuilder, type BuildInput, type FetchProgress } from '@/lib/ak/use-excel-builder'
 import {
   MONTHS_LONG,
@@ -39,9 +41,27 @@ const ENGINE_INTERVAL: Record<Consolidation, string> = {
 /** Wait after the last input change before rebuilding a shown Excel. */
 const REBUILD_DELAY_MS = 400
 
+/** How often the repair job is asked for its status, and when the page stops waiting for it. */
+const REPAIR_POLL_MS = 3000
+const REPAIR_TIMEOUT_MS = 10 * 60 * 1000
+
+/** Waits until the job leaves the active statuses (or the deadline passes). */
+async function waitForJob(jobId: string, cancelled: () => boolean) {
+  const deadline = Date.now() + REPAIR_TIMEOUT_MS
+  while (!cancelled() && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, REPAIR_POLL_MS))
+    try {
+      const response = (await apiClient.getJobStatus(jobId)) as { job_data?: { status?: string } }
+      const status = response.job_data?.status
+      if (status && !(ACTIVE_JOB_STATUSES as readonly string[]).includes(status)) return
+    } catch {
+      // A dropped request: ask again on the next turn.
+    }
+  }
+}
+
 function GenerarInner() {
   const params = useSearchParams()
-  const router = useRouter()
   const { clients } = useClients()
   const createJob = useCreateJob()
   const { signOut } = useAuth()
@@ -52,6 +72,11 @@ function GenerarInner() {
   const builder = useExcelBuilder({ onSessionExpired })
   const [started, setStarted] = useState(false)
   const lastBuiltKey = useRef<string | null>(null)
+  /** Builds whose missing documents already had their repair attempt. */
+  const repaired = useRef(new Set<string>())
+  /** Bumped to drop a repair in progress (inputs changed or page left). */
+  const repairRun = useRef(0)
+  const [repairing, setRepairing] = useState<number | null>(null)
 
   const [code, setCode] = useState<string>(params.get('cliente') || '')
   // Preselection from the URL: ?mes=YYYY-MM (one month) or ?desde=&hasta= (a range).
@@ -147,7 +172,9 @@ function GenerarInner() {
     const timer = setTimeout(() => {
       if (!inputRef.current) return
       lastBuiltKey.current = buildKey
-      build(inputRef.current)
+      repairRun.current += 1
+      setRepairing(null)
+      build(inputRef.current, { acceptMissing: repaired.current.has(buildKey) })
     }, REBUILD_DELAY_MS)
     return () => clearTimeout(timer)
   }, [started, buildKey, build])
@@ -158,24 +185,28 @@ function GenerarInner() {
     )
 
   const generate = () => {
-    if (!buildInput) return
+    if (!buildInput || !buildKey) return
     lastBuiltKey.current = buildKey
+    // Every click tries to repair again.
+    repaired.current.delete(buildKey)
     setStarted(true)
     build(buildInput)
   }
 
-  /** Server-side job, for periods with documents the browser cannot read yet. */
-  const generateAsJob = async () => {
-    if (!client || !range) return
+  /**
+   * Documents the browser cannot read: a server job reads them again from what
+   * is stored, then the Excel is built here. Whatever it could not fix is left
+   * out and painted red, so the Excel is always delivered.
+   */
+  const repair = async (input: BuildInput, key: string) => {
+    const run = ++repairRun.current
+    const cancelled = () => run !== repairRun.current
     try {
       const result = await createJob.mutateAsync({
         dianToken: '',
         jobData: {
-          entity_id: client.code!,
-          date_range: {
-            start_date: firstDayOf(range.start),
-            end_date: lastDayOf(range.end),
-          },
+          entity_id: input.entityCode,
+          date_range: { start_date: input.params.start, end_date: input.params.end },
           document_categories: categories,
           consolidation_interval:
             consolidation === 'total'
@@ -185,21 +216,35 @@ function GenerarInner() {
           listing_source: 'stored_documents',
         },
       })
-      if (!result.job_id) throw new Error('No se pudo generar el Excel')
-      if (builder.error?.kind === 'missing') {
-        builder.rememberJob(
-          client.code!,
-          { start: firstDayOf(range.start), end: lastDayOf(range.end) },
-          result.job_id,
-          builder.error.docIds,
-        )
-      }
-      toast.success('Generando el Excel con lo que ya está guardado')
-      router.push(`/trabajos/${result.job_id}`)
+      if (result.job_id) await waitForJob(result.job_id, cancelled)
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'No se pudo generar el Excel')
+      void apiClient.logFrontendError(
+        `excel repair job failed: ${err instanceof Error ? err.message : String(err)}`,
+      )
     }
+    if (cancelled()) return
+    repaired.current.add(key)
+    setRepairing(null)
+    build(input, { acceptMissing: true, fresh: true })
   }
+
+  const repairRef = useRef(repair)
+  useEffect(() => {
+    repairRef.current = repair
+  })
+  useEffect(() => {
+    const failure = builder.error
+    const key = lastBuiltKey.current
+    if (failure?.kind !== 'missing' || !key || !inputRef.current) return
+    setRepairing(failure.docIds.length)
+    void repairRef.current(inputRef.current, key)
+  }, [builder.error])
+  useEffect(
+    () => () => {
+      repairRun.current += 1
+    },
+    [],
+  )
 
   const showPreview = started && !!builder.workbook
   const firstBuild = builder.building && !builder.workbook
@@ -231,6 +276,8 @@ function GenerarInner() {
               setCode(e.target.value)
               setFrom('')
               setTo('')
+              repairRun.current += 1
+              setRepairing(null)
               builder.reset()
             }}
             style={{ marginTop: 10, width: '100%', maxWidth: 420 }}
@@ -393,30 +440,24 @@ function GenerarInner() {
           <button
             className="ak-cta"
             type="button"
-            disabled={!buildInput || firstBuild || createJob.isPending}
+            disabled={!buildInput || firstBuild || repairing !== null}
             onClick={generate}
           >
-            {firstBuild ? 'Armando tu Excel...' : 'Generar Excel'}
+            {firstBuild || repairing !== null ? 'Generando Excel...' : 'Generar Excel'}
           </button>
-          {firstBuild ? <BuildStage progress={builder.progress} /> : null}
+          {repairing !== null ? (
+            <span className="ak-mono" role="status" style={{ fontSize: 13, color: 'var(--mute)' }}>
+              Arreglando {repairing} {repairing === 1 ? 'documento' : 'documentos'}... puede tardar
+              unos minutos.
+            </span>
+          ) : firstBuild ? (
+            <BuildStage progress={builder.progress} />
+          ) : null}
         </div>
 
-        {started && builder.error ? (
+        {started && builder.error && builder.error.kind !== 'missing' ? (
           <div className="ak-warn" role="alert">
             {builder.error.message}
-            {builder.error.kind === 'missing' ? (
-              <>
-                {' '}
-                <button
-                  type="button"
-                  className="ak-link"
-                  disabled={createJob.isPending}
-                  onClick={generateAsJob}
-                >
-                  {createJob.isPending ? 'Creando trabajo...' : 'Generar como trabajo'}
-                </button>
-              </>
-            ) : null}
             {builder.error.kind === 'error' ||
             builder.error.kind === 'http' ||
             (builder.error.kind === 'too-big' && !builder.error.beforeStart) ||
@@ -440,9 +481,10 @@ function GenerarInner() {
         <div style={{ marginTop: 22 }}>
           {builder.omitted > 0 ? (
             <div className="ak-warn" role="alert" style={{ marginBottom: 12 }}>
-              <b>Se dejaron fuera {builder.omitted} documentos:</b> siguen sin poder leerse
-              después del trabajo en el servidor. Este Excel no los suma; quedan marcados
-              como filas rojas en la hoja Listado.
+              <b>Este Excel tiene algunos problemas:</b>{' '}
+              {builder.omitted === 1
+                ? '1 documento no se pudo leer. No está sumado y queda marcado en rojo en la hoja Listado.'
+                : `${builder.omitted} documentos no se pudieron leer. No están sumados y quedan marcados en rojo en la hoja Listado.`}
             </div>
           ) : null}
           <SpreadsheetWindow

@@ -19,7 +19,6 @@
 /// <reference lib="webworker" />
 
 import { buildWorkbookSpec, MissingRecordsError, type ExcelData, type WorkbookParams } from "@/lib/excel-engine/batch/storedExcel";
-import { docKey } from "@/lib/ak/excel-job-memo";
 import { computeFormulaTargets, type ComputedCell } from "@/lib/ak/sheet-model";
 import {
   previewFromSpec,
@@ -43,7 +42,7 @@ const MAX_PARALLEL_FETCHES = 3;
 const RETRY_DELAYS_MS = [500, 1500];
 
 export type WorkerRequest =
-  | { type: "build"; id: number; urls: string[]; token: string | null; params: WorkbookParams; attempted: string[] }
+  | { type: "build"; id: number; urls: string[]; token: string | null; params: WorkbookParams; acceptMissing: boolean; fresh: boolean }
   | { type: "paint"; id: number; buildId: number };
 
 export type BuildFailure =
@@ -186,6 +185,8 @@ async function build(request: Extract<WorkerRequest, { type: "build" }>) {
   const stale = () => id !== latestBuild;
   try {
     post({ type: "progress", id, phase: "fetch", done: 0, total: request.urls.length });
+    // A server job may have added records since the period was last fetched.
+    if (request.fresh) cached = null;
     const data = await excelData(request.urls, request.token, request.params);
     await yieldToQueue();
     if (stale()) return;
@@ -195,10 +196,9 @@ async function build(request: Extract<WorkerRequest, { type: "build" }>) {
       return;
     }
 
-    const attempted = new Set(request.attempted);
     let omitted = 0;
     const spec = buildWorkbookSpec(data, request.params, {
-      wasAttempted: (docId) => attempted.has(docKey(docId)),
+      wasAttempted: () => request.acceptMissing,
       onOmitted: (count) => (omitted = count),
     });
     await yieldToQueue();
