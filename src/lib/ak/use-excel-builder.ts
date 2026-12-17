@@ -14,6 +14,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { apiClient } from '@/lib/api/client'
 import { planChunks } from '@/lib/ak/excel-data-chunks'
+import { attemptedDocs, hasAttempts, periodKey, recordJob } from '@/lib/ak/excel-job-memo'
 import { openSpecPreview } from '@/lib/ak/sheet-from-spec'
 import type { WorkbookParams } from '@/lib/excel-engine/batch/storedExcel'
 import type { PrebuiltWorkbook } from '@/components/ak/spreadsheet-window'
@@ -46,7 +47,7 @@ export type BuilderError =
   | { kind: 'session'; message: string }
   | { kind: 'http'; message: string }
   | { kind: 'empty'; message: string }
-  | { kind: 'missing'; message: string; count: number }
+  | { kind: 'missing'; message: string; docIds: string[] }
   /** `beforeStart`: refused from the period's document count, so trying again gives the same answer. */
   | { kind: 'too-big'; message: string; beforeStart?: boolean }
   | { kind: 'download'; message: string }
@@ -75,6 +76,11 @@ function saveBlob(blob: Blob, filename: string) {
   URL.revokeObjectURL(url)
 }
 
+async function jobStatus(jobId: string): Promise<string | undefined> {
+  const response = (await apiClient.getJobStatus(jobId)) as { job_data?: { status?: string } }
+  return response.job_data?.status
+}
+
 function toError(failure: BuildFailure): BuilderError {
   switch (failure.kind) {
     case 'http':
@@ -82,14 +88,19 @@ function toError(failure: BuildFailure): BuilderError {
         ? { kind: 'session', message: MESSAGES.session }
         : { kind: 'http', message: MESSAGES.http }
     case 'empty':
-      return { kind: 'empty', message: MESSAGES.empty }
+      return {
+        kind: 'empty',
+        message: failure.omitted
+          ? `No hay nada que mostrar: ${failure.omitted} documentos siguen sin poder leerse después del trabajo en el servidor y quedaron fuera.`
+          : MESSAGES.empty,
+      }
     case 'too-big':
       return { kind: 'too-big', message: MESSAGES.tooBig }
     case 'missing':
       return {
         kind: 'missing',
-        count: failure.count,
-        message: `Faltan ${failure.count} documentos por leer en ese periodo; este Excel se arma como trabajo en el servidor.`,
+        docIds: failure.docIds,
+        message: `Faltan ${failure.docIds.length} documentos por leer en ese periodo; este Excel se arma como trabajo en el servidor.`,
       }
     default:
       return { kind: 'error', message: MESSAGES.error }
@@ -119,6 +130,8 @@ export function useExcelBuilder({ onSessionExpired }: Options = {}) {
   const [preparing, setPreparing] = useState(false)
   const [progress, setProgress] = useState<FetchProgress | null>(null)
   const [error, setError] = useState<BuilderError | null>(null)
+  /** Documents left out of the shown workbook. */
+  const [omitted, setOmitted] = useState(0)
 
   const fail = useCallback((failure: BuildFailure, stage: 'build' | 'paint') => {
     if (failure.kind === 'error' || failure.kind === 'too-big') {
@@ -165,6 +178,7 @@ export function useExcelBuilder({ onSessionExpired }: Options = {}) {
         shownBuild.current = msg.id
         prepared.current = null
         setPreparing(msg.prepares)
+        setOmitted(msg.omitted)
         setWorkbook({ sheets: openSpecPreview(msg.preview), computed: msg.computed })
         setError(null)
       } else if (msg.type === 'failed') {
@@ -232,14 +246,25 @@ export function useExcelBuilder({ onSessionExpired }: Options = {}) {
       }
       setBuilding(true)
       setError(null)
-      const request: WorkerRequest = {
-        type: 'build',
-        id,
-        urls: planChunks(start, end, months).map((c) => apiClient.excelDataUrl(input.entityCode, c.start, c.end)),
-        token: apiClient.getAccessToken(),
-        params: input.params,
+      const send = (attempted: string[]) => {
+        const request: WorkerRequest = {
+          type: 'build',
+          id,
+          urls: planChunks(start, end, months).map((c) => apiClient.excelDataUrl(input.entityCode, c.start, c.end)),
+          token: apiClient.getAccessToken(),
+          params: input.params,
+          attempted,
+        }
+        worker().postMessage(request)
       }
-      worker().postMessage(request)
+      const period = periodKey(input.entityCode, input.params)
+      if (!hasAttempts(window.localStorage, period)) {
+        send([])
+        return
+      }
+      void attemptedDocs(window.localStorage, period, jobStatus).then((docs) => {
+        if (latestBuild.current === id) send([...docs])
+      })
     },
     [worker],
   )
@@ -263,17 +288,23 @@ export function useExcelBuilder({ onSessionExpired }: Options = {}) {
     [worker],
   )
 
+  /** A server job was launched for the documents this period lacks. */
+  const rememberJob = useCallback((entityCode: string, range: { start: string; end: string }, jobId: string, docIds: string[]) => {
+    recordJob(window.localStorage, periodKey(entityCode, range), jobId, docIds)
+  }, [])
+
   /** Forgets the shown workbook (another client was picked). */
   const reset = useCallback(() => {
     latestBuild.current = ++nextId.current
     shownBuild.current = 0
     prepared.current = null
     setWorkbook(null)
+    setOmitted(0)
     setBuilding(false)
     setPreparing(false)
     setProgress(null)
     setError(null)
   }, [])
 
-  return { workbook, building, downloading, preparing, progress, error, build, download, reset }
+  return { workbook, building, downloading, preparing, progress, error, omitted, build, download, rememberJob, reset }
 }

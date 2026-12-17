@@ -186,6 +186,14 @@ function GenerarInner() {
         },
       })
       if (!result.job_id) throw new Error('No se pudo generar el Excel')
+      if (builder.error?.kind === 'missing') {
+        builder.rememberJob(
+          client.code!,
+          { start: firstDayOf(range.start), end: lastDayOf(range.end) },
+          result.job_id,
+          builder.error.docIds,
+        )
+      }
       toast.success('Generando el Excel con lo que ya está guardado')
       router.push(`/trabajos/${result.job_id}`)
     } catch (err) {
@@ -430,6 +438,13 @@ function GenerarInner() {
 
       {showPreview && builder.workbook ? (
         <div style={{ marginTop: 22 }}>
+          {builder.omitted > 0 ? (
+            <div className="ak-warn" role="alert" style={{ marginBottom: 12 }}>
+              <b>Se dejaron fuera {builder.omitted} documentos:</b> siguen sin poder leerse
+              después del trabajo en el servidor. Este Excel no los suma; quedan marcados
+              como filas rojas en la hoja Listado.
+            </div>
+          ) : null}
           <SpreadsheetWindow
             workbook={builder.workbook}
             fileName={fileName}

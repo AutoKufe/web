@@ -610,7 +610,8 @@ export function organizeExcelData(input: OrganizeInput): StreamingExcelWriter | 
         if (note.doc_type_tag === "DebitNote" && invoice.doc_type_tag === "CreditNote") {
           processed.add(noteId);
           processed.add(invoiceId);
-        } else {
+        } else if (note.doc_type_tag !== "DebitNote") {
+          // A debit note adds to the invoice: it never voids it nor turns negative.
           const invFlat = flatOf(invoice, globalHasAiu, globalNeedsDivisa, false);
           const noteFlat = flatOf(note, globalHasAiu, globalNeedsDivisa, true);
           if (truthy(invFlat) && truthy(noteFlat)) {
@@ -619,13 +620,13 @@ export function organizeExcelData(input: OrganizeInput): StreamingExcelWriter | 
             processed.add(invoiceId);
           } else notesWithNegatives.add(noteId);
         }
-      } else notesWithNegatives.add(noteId);
+      } else if (note.doc_type_tag !== "DebitNote") notesWithNegatives.add(noteId);
     } else if (!processed.has(noteId)) {
       if (refClean) {
         processed.add(noteId);
         const cat = pyStr(note.doc_category ?? "").toLowerCase();
         postDiscards.set(noteId as string, cat.includes("nomina") || cat.includes("nómina") ? "na_ref_out_of_range" : "nc_ref_out_of_range");
-      } else notesWithNegatives.add(noteId);
+      } else if (note.doc_type_tag !== "DebitNote") notesWithNegatives.add(noteId);
     }
   }
 

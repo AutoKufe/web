@@ -215,11 +215,21 @@ function parseDay(s: string): PyDate {
   return new PyDate(+m[1], +m[2], +m[3], 0);
 }
 
+export interface MissingOptions {
+  /** True for a document a server job already tried: it is left out instead of asking again. */
+  wasAttempted: (docId: string) => boolean;
+  /** How many documents were left out of the workbook. */
+  onOmitted: (count: number) => void;
+}
+
 /**
  * build_workbook: workbook spec v1 (SpecWorkbook.toDict) for a range of stored data.
- * Throws MissingRecordsError when a selected document has no stored record.
+ * Throws MissingRecordsError when a selected document has no stored record, unless
+ * a server job already tried every such document: then they are left out, reported
+ * through onOmitted. They have no discard reason, so the listing sheet paints
+ * their rows red as lost.
  */
-export function buildWorkbookSpec(excelData: ExcelData, params: WorkbookParams): unknown {
+export function buildWorkbookSpec(excelData: ExcelData, params: WorkbookParams, options?: MissingOptions): unknown {
   const start = parseDay(params.start);
   const end = parseDay(params.end);
   const categories = new Set(params.categories ?? ["income", "expenses", "payrolls"]);
@@ -249,7 +259,13 @@ export function buildWorkbookSpec(excelData: ExcelData, params: WorkbookParams):
     const record = records.get(d.toLowerCase());
     return !record || needsRowRebuild(record);
   });
-  if (missing.length) throw new MissingRecordsError(missing);
+  if (missing.length) {
+    if (!options || !missing.every(options.wasAttempted)) throw new MissingRecordsError(missing);
+    for (const id of missing) {
+      pending.delete(id);
+    }
+    options.onOmitted(missing.length);
+  }
 
   const invoices = new Map<string, Doc>();
   const notes = new Map<string, Doc>();

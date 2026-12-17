@@ -19,6 +19,7 @@
 /// <reference lib="webworker" />
 
 import { buildWorkbookSpec, MissingRecordsError, type ExcelData, type WorkbookParams } from "@/lib/excel-engine/batch/storedExcel";
+import { docKey } from "@/lib/ak/excel-job-memo";
 import { computeFormulaTargets, type ComputedCell } from "@/lib/ak/sheet-model";
 import {
   previewFromSpec,
@@ -42,19 +43,19 @@ const MAX_PARALLEL_FETCHES = 3;
 const RETRY_DELAYS_MS = [500, 1500];
 
 export type WorkerRequest =
-  | { type: "build"; id: number; urls: string[]; token: string | null; params: WorkbookParams }
+  | { type: "build"; id: number; urls: string[]; token: string | null; params: WorkbookParams; attempted: string[] }
   | { type: "paint"; id: number; buildId: number };
 
 export type BuildFailure =
   | { kind: "http"; status: number }
-  | { kind: "empty" }
-  | { kind: "missing"; count: number }
+  | { kind: "empty"; omitted?: number }
+  | { kind: "missing"; docIds: string[] }
   | { kind: "too-big"; message: string }
   | { kind: "error"; message: string; stack?: string };
 
 export type WorkerResponse =
   | { type: "progress"; id: number; phase: "fetch" | "build"; done: number; total: number }
-  | { type: "built"; id: number; preview: SpecPreview; computed: Map<string, ComputedCell>; prepares: boolean }
+  | { type: "built"; id: number; preview: SpecPreview; computed: Map<string, ComputedCell>; prepares: boolean; omitted: number }
   | { type: "prepared"; id: number; buffer: ArrayBuffer }
   | { type: "prepare-failed"; id: number; message?: string }
   | { type: "painted"; id: number; buffer: ArrayBuffer }
@@ -194,11 +195,16 @@ async function build(request: Extract<WorkerRequest, { type: "build" }>) {
       return;
     }
 
-    const spec = buildWorkbookSpec(data, request.params);
+    const attempted = new Set(request.attempted);
+    let omitted = 0;
+    const spec = buildWorkbookSpec(data, request.params, {
+      wasAttempted: (docId) => attempted.has(docKey(docId)),
+      onOmitted: (count) => (omitted = count),
+    });
     await yieldToQueue();
     if (stale()) return;
     if (!spec) {
-      post({ type: "failed", id, kind: "empty" });
+      post({ type: "failed", id, kind: "empty", omitted });
       return;
     }
 
@@ -210,14 +216,14 @@ async function build(request: Extract<WorkerRequest, { type: "build" }>) {
 
     lastSpec = { buildId: id, spec };
     const prepares = (data.records?.length ?? 0) <= BACKGROUND_PAINT_MAX_DOCS;
-    post({ type: "built", id, preview, computed: values, prepares }, previewTransferables(preview));
+    post({ type: "built", id, preview, computed: values, prepares, omitted }, previewTransferables(preview));
     if (prepares) await prepare(id, spec);
   } catch (error) {
     if (stale()) return;
     if (error instanceof HttpError) {
       post({ type: "failed", id, kind: "http", status: error.status });
     } else if (error instanceof MissingRecordsError) {
-      post({ type: "failed", id, kind: "missing", count: error.missing.length });
+      post({ type: "failed", id, kind: "missing", docIds: error.missing });
     } else if (isOutOfMemory(error)) {
       post({ type: "failed", id, kind: "too-big", message: error instanceof Error ? error.message : String(error) });
     } else {
