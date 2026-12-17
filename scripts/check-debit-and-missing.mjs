@@ -102,43 +102,29 @@ const lostCase = () => ({
   records: [record(INVOICE, "Invoice", 50000)],
 });
 
-await check("second_attempt", async () => {
-  const memo = await load("lib/ak/excel-job-memo.ts");
-  const store = new Map();
-  const storage = { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, v) };
-  const period = memo.periodKey("CLIENT", params);
-  let status = "processing";
-  const attempt = async () => {
-    const tried = await memo.attemptedDocs(storage, period, async () => status);
-    let omitted = 0;
-    try {
-      const spec = buildWorkbookSpec(lostCase(), params, {
-        wasAttempted: (d) => tried.has(memo.docKey(d)),
-        onOmitted: (n) => (omitted = n),
-      });
-      return { omitted, egresos: amounts(spec, "Egresos"), sheets: JSON.stringify(spec) };
-    } catch (error) {
-      if (!(error instanceof MissingRecordsError)) throw error;
-      return { missing: error.missing };
-    }
-  };
-
-  const first = await attempt();
-  memo.recordJob(storage, period, "job-1", first.missing ?? []);
-  const running = await attempt();
-  status = "completed";
-  const second = await attempt();
-  const other = await memo.attemptedDocs(storage, memo.periodKey("CLIENT", { ...params, end: "2026-02-28" }), async () => status);
+await check("accept_missing", async () => {
+  let missing = [];
+  try {
+    buildWorkbookSpec(lostCase(), params);
+  } catch (error) {
+    if (!(error instanceof MissingRecordsError)) throw error;
+    missing = error.missing;
+  }
+  let omitted = 0;
+  const spec = buildWorkbookSpec(lostCase(), params, {
+    wasAttempted: () => true,
+    onOmitted: (n) => (omitted = n),
+  });
+  const sheets = JSON.stringify(spec);
+  const egresos = amounts(spec, "Egresos");
   const ok =
-    first.missing?.length === 1 &&
-    running.missing?.length === 1 &&
-    second.omitted === 1 &&
-    String(second.egresos) === "50000" &&
-    other.size === 0 &&
-    second.sheets.includes("Perdido") &&
-    second.sheets.includes("#FF5050") &&
-    !second.sheets.includes("Sin descargar");
-  return [ok, `first missing=${first.missing?.length} running missing=${running.missing?.length} after job omitted=${second.omitted}`];
+    missing.length === 1 &&
+    omitted === 1 &&
+    String(egresos) === "50000" &&
+    sheets.includes("Perdido") &&
+    sheets.includes("#FF5050") &&
+    !sheets.includes("Sin descargar");
+  return [ok, `missing=${missing.length} omitted=${omitted}`];
 });
 
 console.log(`failed=${failed}`);

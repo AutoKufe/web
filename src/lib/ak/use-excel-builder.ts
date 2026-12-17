@@ -14,7 +14,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { apiClient } from '@/lib/api/client'
 import { planChunks } from '@/lib/ak/excel-data-chunks'
-import { attemptedDocs, hasAttempts, periodKey, recordJob } from '@/lib/ak/excel-job-memo'
 import { openSpecPreview } from '@/lib/ak/sheet-from-spec'
 import type { WorkbookParams } from '@/lib/excel-engine/batch/storedExcel'
 import type { PrebuiltWorkbook } from '@/components/ak/spreadsheet-window'
@@ -25,6 +24,13 @@ export interface BuildInput {
   params: WorkbookParams
   /** Expected documents per month ("YYYY-MM"), to split the download into requests. */
   monthDocs?: Record<string, number> | null
+}
+
+export interface BuildOptions {
+  /** Build even if documents lack a stored record: they are left out and painted red. */
+  acceptMissing?: boolean
+  /** Fetch the period again instead of reusing the last download. */
+  fresh?: boolean
 }
 
 /** Where the first build is: downloading the documents (request `done` of `total`) or building the workbook. */
@@ -76,11 +82,6 @@ function saveBlob(blob: Blob, filename: string) {
   URL.revokeObjectURL(url)
 }
 
-async function jobStatus(jobId: string): Promise<string | undefined> {
-  const response = (await apiClient.getJobStatus(jobId)) as { job_data?: { status?: string } }
-  return response.job_data?.status
-}
-
 function toError(failure: BuildFailure): BuilderError {
   switch (failure.kind) {
     case 'http':
@@ -100,7 +101,7 @@ function toError(failure: BuildFailure): BuilderError {
       return {
         kind: 'missing',
         docIds: failure.docIds,
-        message: `Faltan ${failure.docIds.length} documentos por leer en ese periodo; este Excel se arma como trabajo en el servidor.`,
+        message: `Faltan ${failure.docIds.length} documentos por leer en ese periodo.`,
       }
     default:
       return { kind: 'error', message: MESSAGES.error }
@@ -230,7 +231,7 @@ export function useExcelBuilder({ onSessionExpired }: Options = {}) {
   )
 
   const build = useCallback(
-    (input: BuildInput) => {
+    (input: BuildInput, options: BuildOptions = {}) => {
       const id = ++nextId.current
       latestBuild.current = id
       setProgress(null)
@@ -246,25 +247,16 @@ export function useExcelBuilder({ onSessionExpired }: Options = {}) {
       }
       setBuilding(true)
       setError(null)
-      const send = (attempted: string[]) => {
-        const request: WorkerRequest = {
-          type: 'build',
-          id,
-          urls: planChunks(start, end, months).map((c) => apiClient.excelDataUrl(input.entityCode, c.start, c.end)),
-          token: apiClient.getAccessToken(),
-          params: input.params,
-          attempted,
-        }
-        worker().postMessage(request)
+      const request: WorkerRequest = {
+        type: 'build',
+        id,
+        urls: planChunks(start, end, months).map((c) => apiClient.excelDataUrl(input.entityCode, c.start, c.end)),
+        token: apiClient.getAccessToken(),
+        params: input.params,
+        acceptMissing: !!options.acceptMissing,
+        fresh: !!options.fresh,
       }
-      const period = periodKey(input.entityCode, input.params)
-      if (!hasAttempts(window.localStorage, period)) {
-        send([])
-        return
-      }
-      void attemptedDocs(window.localStorage, period, jobStatus).then((docs) => {
-        if (latestBuild.current === id) send([...docs])
-      })
+      worker().postMessage(request)
     },
     [worker],
   )
@@ -288,11 +280,6 @@ export function useExcelBuilder({ onSessionExpired }: Options = {}) {
     [worker],
   )
 
-  /** A server job was launched for the documents this period lacks. */
-  const rememberJob = useCallback((entityCode: string, range: { start: string; end: string }, jobId: string, docIds: string[]) => {
-    recordJob(window.localStorage, periodKey(entityCode, range), jobId, docIds)
-  }, [])
-
   /** Forgets the shown workbook (another client was picked). */
   const reset = useCallback(() => {
     latestBuild.current = ++nextId.current
@@ -306,5 +293,5 @@ export function useExcelBuilder({ onSessionExpired }: Options = {}) {
     setError(null)
   }, [])
 
-  return { workbook, building, downloading, preparing, progress, error, omitted, build, download, rememberJob, reset }
+  return { workbook, building, downloading, preparing, progress, error, omitted, build, download, reset }
 }
