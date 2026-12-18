@@ -3,6 +3,7 @@
  *   - a debit note is never subtracted nor used to void its invoice; a credit note is
  *   - a debit note keeps its row when a credit note voided the same document,
  *     whichever note is read first
+ *   - every note of a document counts: row amounts add up to document - credits + debits
  *   - a missing document launches a job first; once a completed job for that period
  *     already tried it, the workbook is built without it and the count is reported
  *
@@ -43,7 +44,6 @@ const record = (docId, tag, total, extra = {}) => ({
     doc_type_tag: tag,
     group: "Recibido",
     "Total Documento": total,
-    "Total Recalculado": total,
     _row: {
       v: 2,
       flat: { "CUFE/CUDE": docId, "NIT Emisor": "900000001", "Fecha Emisión": "10/01/2026", Total: total },
@@ -66,7 +66,7 @@ function amounts(spec, sheetName) {
   const found = [];
   const walk = (v) => {
     if (typeof v === "number") {
-      if ([20000, 50000].includes(Math.abs(v))) found.push(v);
+      if ([20000, 50000, 100000].includes(Math.abs(v))) found.push(v);
     } else if (v && typeof v === "object") Object.values(v).forEach(walk);
   };
   walk(sheet);
@@ -98,6 +98,55 @@ for (const [name, tag, total, egresos, voided] of [
     return [String(got) === String(egresos) && hasVoided === voided, `Egresos=[${got}] Anuladas=${hasVoided}`];
   });
 }
+
+for (const reversed of [false, true]) {
+  await check(`several_credits_and_debit_${reversed ? "reversed" : "in_order"}`, () => {
+    const notes = [
+      ["b", "CreditNote", 50000],
+      ["d", "DebitNote", 100000],
+      ["e", "CreditNote", 50000],
+      ["f", "CreditNote", 50000],
+    ];
+    if (reversed) notes.reverse();
+    const spec = buildWorkbookSpec(
+      {
+        listing_rows: [
+          listingRow(INVOICE, "Factura electrónica", "1"),
+          ...notes.map(([c], i) => listingRow(id(c), "Nota", String(i + 2))),
+        ],
+        records: [
+          record(INVOICE, "Invoice", 50000),
+          ...notes.map(([c, tag, total]) => record(id(c), tag, total, { Referencia: INVOICE })),
+        ],
+      },
+      params,
+    );
+    const got = amounts(spec, "Egresos");
+    const net = got.reduce((a, b) => a + b, 0);
+    return [got.length === 3 && net === 0, `Egresos=[${got}] net=${net}`];
+  });
+}
+
+await check("second_full_credit_discarded", () => {
+  const SECOND = id("d");
+  const spec = buildWorkbookSpec(
+    {
+      listing_rows: [
+        listingRow(INVOICE, "Factura electrónica", "1"),
+        listingRow(NOTE, "Nota", "2"),
+        listingRow(SECOND, "Nota", "3"),
+      ],
+      records: [
+        record(INVOICE, "Invoice", 50000),
+        record(NOTE, "CreditNote", 50000, { Referencia: INVOICE }),
+        record(SECOND, "CreditNote", 50000, { Referencia: INVOICE }),
+      ],
+    },
+    params,
+  );
+  const got = amounts(spec, "Egresos");
+  return [got.length === 0, `Egresos=[${got}]`];
+});
 
 for (const order of ["credit_first", "debit_first"]) {
   await check(`debit_after_void_${order}`, () => {
