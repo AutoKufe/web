@@ -587,30 +587,35 @@ export function organizeExcelData(input: OrganizeInput): StreamingExcelWriter | 
   const postDiscards = new Map<string, string>();
 
   const notes = [...ne.values(), ...nr.values()].filter((r) => isDict(r) && truthy(r));
+  /** Document a note refers to, its id, and the cleaned reference. */
+  const findReferenced = (note: Doc): { invoice: Doc | null; invoiceId: unknown; refClean: string | null } => {
+    const ref = note.Referencia ?? null;
+    const refClean = typeof ref === "string" ? ref.trim() : "";
+    if (!refClean || refClean === DEFAULT_TEXT) return { invoice: null, invoiceId: null, refClean: null };
+    if (pyLen(refClean) === 96) {
+      const invoice = byTxn.get(refClean) ?? null;
+      return { invoice, invoiceId: invoice ? refClean : null, refClean };
+    }
+    const direct = byNum.get(refClean);
+    const matches = direct && direct.length ? direct : byNum.get(normalizeDocNumber(refClean)) ?? [];
+    const invoice = matches[0] ?? null;
+    return { invoice, invoiceId: invoice?.doc_id ?? null, refClean };
+  };
+
+  // What is left of each document after all its notes: document + debits - credits.
+  const netById = new Map<unknown, number>();
+  for (const note of notes) {
+    const { invoice, invoiceId } = findReferenced(note);
+    if (!invoice || !truthy(invoiceId)) continue;
+    const net = netById.get(invoiceId) ?? Math.abs(comparableTotal(invoice));
+    const amount = Math.abs(comparableTotal(note));
+    netById.set(invoiceId, net + (note.doc_type_tag === "DebitNote" ? amount : -amount));
+  }
+
   for (const note of notes) {
     const noteId = note.doc_id;
     if (!truthy(noteId) || processed.has(noteId)) continue;
-    let invoice: Doc | null = null;
-    let invoiceId: unknown = null;
-    const ref = note.Referencia ?? null;
-    let refClean: string | null = null;
-    if (truthy(ref) && typeof ref === "string") {
-      refClean = ref.trim();
-      if (refClean === DEFAULT_TEXT) refClean = null;
-    }
-    let method: "exact" | "fuzzy" | null = null;
-    if (refClean) method = pyLen(refClean) === 96 ? "exact" : "fuzzy";
-    if (method === "exact" && byTxn.has(refClean)) {
-      invoice = byTxn.get(refClean)!;
-      invoiceId = refClean;
-    } else if (method === "fuzzy" && (byNum.has(refClean) || byNum.has(normalizeDocNumber(refClean)))) {
-      const direct = byNum.get(refClean);
-      const matches = direct && direct.length ? direct : byNum.get(normalizeDocNumber(refClean))!;
-      if (matches.length >= 1) {
-        invoice = matches[0];
-        invoiceId = invoice.doc_id;
-      }
-    }
+    const { invoice, invoiceId, refClean } = findReferenced(note);
     if (invoice && truthy(invoice) && truthy(invoiceId) && !processed.has(invoiceId)) {
       const diff = Math.abs(Math.abs(comparableTotal(note)) - Math.abs(comparableTotal(invoice)));
       if (diff <= CALCULATION_TOLERANCES.total_void) {
@@ -630,9 +635,16 @@ export function organizeExcelData(input: OrganizeInput): StreamingExcelWriter | 
       } else if (note.doc_type_tag !== "DebitNote") notesWithNegatives.add(noteId);
     } else if (!processed.has(noteId)) {
       // Its document is in the report, already paired with another note: this
-      // note has an amount of its own and keeps its row.
-      if (invoice && truthy(invoice)) {
-        if (note.doc_type_tag !== "DebitNote") notesWithNegatives.add(noteId);
+      // note has an amount of its own and keeps its row. A credit note that takes
+      // off more than the document was worth (the same void issued twice) is
+      // discarded instead.
+      const isDebit = note.doc_type_tag === "DebitNote";
+      if (
+        invoice &&
+        truthy(invoice) &&
+        (isDebit || (netById.get(invoiceId) ?? 0) >= -CALCULATION_TOLERANCES.total_void)
+      ) {
+        if (!isDebit) notesWithNegatives.add(noteId);
         continue;
       }
       if (refClean) {

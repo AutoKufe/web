@@ -127,6 +127,27 @@ for (const reversed of [false, true]) {
   });
 }
 
+await check("second_full_credit_discarded", () => {
+  const SECOND = id("d");
+  const spec = buildWorkbookSpec(
+    {
+      listing_rows: [
+        listingRow(INVOICE, "Factura electrónica", "1"),
+        listingRow(NOTE, "Nota", "2"),
+        listingRow(SECOND, "Nota", "3"),
+      ],
+      records: [
+        record(INVOICE, "Invoice", 50000),
+        record(NOTE, "CreditNote", 50000, { Referencia: INVOICE }),
+        record(SECOND, "CreditNote", 50000, { Referencia: INVOICE }),
+      ],
+    },
+    params,
+  );
+  const got = amounts(spec, "Egresos");
+  return [got.length === 0, `Egresos=[${got}]`];
+});
+
 for (const order of ["credit_first", "debit_first"]) {
   await check(`debit_after_void_${order}`, () => {
     const DEBIT = id("d");
