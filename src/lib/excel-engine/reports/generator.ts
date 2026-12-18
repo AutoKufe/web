@@ -529,6 +529,15 @@ function flatOf(resumen: Doc, globalHasAiu: boolean, globalNeedsDivisa: boolean,
 }
 
 /**
+ * Total used to tell a full void from a partial note. Only XML-sourced documents
+ * carry a recalculated total; PDF-sourced ones have just the document total.
+ */
+function comparableTotal(resumen: Doc): number {
+  const recalculated = Number(getValueFromDict(resumen, "Total Recalculado", "0.0").toString());
+  return recalculated || Number(getValueFromDict(resumen, "Total Documento", "0.0").toString());
+}
+
+/**
  * A failed Exogena step fails the whole build: a workbook silently missing its
  * F sheets would look complete to the user.
  */
@@ -603,9 +612,7 @@ export function organizeExcelData(input: OrganizeInput): StreamingExcelWriter | 
       }
     }
     if (invoice && truthy(invoice) && truthy(invoiceId) && !processed.has(invoiceId)) {
-      const noteTotal = getValueFromDict(note, "Total Recalculado", "0.0");
-      const invTotal = getValueFromDict(invoice, "Total Recalculado", "0.0");
-      const diff = Math.abs(Math.abs(Number(noteTotal.toString())) - Math.abs(Number(invTotal.toString())));
+      const diff = Math.abs(Math.abs(comparableTotal(note)) - Math.abs(comparableTotal(invoice)));
       if (diff <= CALCULATION_TOLERANCES.total_void) {
         if (note.doc_type_tag === "DebitNote" && invoice.doc_type_tag === "CreditNote") {
           processed.add(noteId);
@@ -622,9 +629,12 @@ export function organizeExcelData(input: OrganizeInput): StreamingExcelWriter | 
         }
       } else if (note.doc_type_tag !== "DebitNote") notesWithNegatives.add(noteId);
     } else if (!processed.has(noteId)) {
-      // Its document is in the report, voided by a credit note: the debit note
-      // is a charge of its own and keeps its row.
-      if (invoice && truthy(invoice) && note.doc_type_tag === "DebitNote") continue;
+      // Its document is in the report, already paired with another note: this
+      // note has an amount of its own and keeps its row.
+      if (invoice && truthy(invoice)) {
+        if (note.doc_type_tag !== "DebitNote") notesWithNegatives.add(noteId);
+        continue;
+      }
       if (refClean) {
         processed.add(noteId);
         const cat = pyStr(note.doc_category ?? "").toLowerCase();
