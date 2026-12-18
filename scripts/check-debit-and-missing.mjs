@@ -1,6 +1,8 @@
 /**
  * Browser engine checks on synthetic documents (no client data):
  *   - a debit note is never subtracted nor used to void its invoice; a credit note is
+ *   - a debit note keeps its row when a credit note voided the same document,
+ *     whichever note is read first
  *   - a missing document launches a job first; once a completed job for that period
  *     already tried it, the workbook is built without it and the count is reported
  *
@@ -94,6 +96,31 @@ for (const [name, tag, total, egresos, voided] of [
     const got = amounts(spec, "Egresos");
     const hasVoided = spec.sheets.some((s) => s.name === "Anuladas");
     return [String(got) === String(egresos) && hasVoided === voided, `Egresos=[${got}] Anuladas=${hasVoided}`];
+  });
+}
+
+for (const order of ["credit_first", "debit_first"]) {
+  await check(`debit_after_void_${order}`, () => {
+    const DEBIT = id("d");
+    const notes = [
+      record(NOTE, "CreditNote", 50000, { Referencia: INVOICE }),
+      record(DEBIT, "DebitNote", 20000, { Referencia: INVOICE }),
+    ];
+    if (order === "debit_first") notes.reverse();
+    const spec = buildWorkbookSpec(
+      {
+        listing_rows: [
+          listingRow(INVOICE, "Factura electrónica", "1"),
+          listingRow(NOTE, "Nota", "2"),
+          listingRow(DEBIT, "Nota", "3"),
+        ],
+        records: [record(INVOICE, "Invoice", 50000), ...notes],
+      },
+      params,
+    );
+    const got = amounts(spec, "Egresos");
+    const hasVoided = spec.sheets.some((s) => s.name === "Anuladas");
+    return [String(got) === "20000" && hasVoided, `Egresos=[${got}] Anuladas=${hasVoided}`];
   });
 }
 

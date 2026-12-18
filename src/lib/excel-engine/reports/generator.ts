@@ -622,6 +622,9 @@ export function organizeExcelData(input: OrganizeInput): StreamingExcelWriter | 
         }
       } else if (note.doc_type_tag !== "DebitNote") notesWithNegatives.add(noteId);
     } else if (!processed.has(noteId)) {
+      // Its document is in the report, voided by a credit note: the debit note
+      // is a charge of its own and keeps its row.
+      if (invoice && truthy(invoice) && note.doc_type_tag === "DebitNote") continue;
       if (refClean) {
         processed.add(noteId);
         const cat = pyStr(note.doc_category ?? "").toLowerCase();
