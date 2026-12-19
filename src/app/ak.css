@@ -1499,3 +1499,115 @@
     animation: none;
   }
 }
+
+/* ---------------- sign-in ---------------- */
+.ak-auth {
+  min-height: 100vh;
+  display: grid;
+  grid-template-columns: minmax(0, 5fr) minmax(0, 6fr);
+  background: var(--paper);
+}
+.ak-auth-band {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 32px;
+  padding: 28px var(--pad);
+  background: var(--green);
+  color: #f2efe4;
+}
+.ak-auth-head {
+  max-width: 460px;
+  font-family: var(--font-fraunces), serif;
+  font-weight: 900;
+  font-size: clamp(32px, 3.6vw, 52px);
+  letter-spacing: -0.03em;
+  line-height: 1.05;
+}
+.ak-auth-head em {
+  font-style: normal;
+  color: var(--mango);
+}
+.ak-auth-band ol {
+  margin-top: 28px;
+  max-width: 440px;
+}
+.ak-auth-band li {
+  display: flex;
+  gap: 16px;
+  padding: 14px 0;
+  border-top: 1px dashed rgba(242, 239, 228, 0.3);
+  line-height: 1.5;
+}
+.ak-auth-band li span {
+  font-family: var(--font-dm-mono), monospace;
+  color: var(--mango);
+}
+.ak-auth-note {
+  font-family: var(--font-dm-mono), monospace;
+  font-size: 12px;
+  opacity: 0.65;
+}
+.ak-auth main {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 40px var(--pad);
+}
+.ak-auth-form {
+  width: 100%;
+  max-width: 400px;
+}
+.ak-auth-body {
+  margin-top: 26px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.ak-auth .ak-cta {
+  cursor: pointer;
+}
+.ak-auth-foot {
+  margin-top: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.ak-auth-legal {
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--mute);
+}
+.ak-auth-legal a {
+  text-decoration: underline;
+}
+.ak-auth-link {
+  align-self: flex-start;
+  font-family: var(--font-dm-mono), monospace;
+  font-size: 13px;
+  border-bottom: 1px solid #b9ae95;
+}
+.ak-auth-error {
+  border-left: 4px solid var(--coral);
+  background: var(--sheet-paper);
+  padding: 12px 14px;
+  font-size: 14px;
+  line-height: 1.5;
+}
+@media (max-width: 760px) {
+  .ak-auth {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto 1fr;
+  }
+  .ak-auth-band {
+    padding-block: 16px;
+  }
+  .ak-auth-band > div,
+  .ak-auth-note {
+    display: none;
+  }
+  .ak-auth main {
+    align-items: flex-start;
+    padding-block: 28px;
+  }
+}

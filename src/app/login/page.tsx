@@ -4,19 +4,10 @@ import { Suspense, useCallback, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
 import { createClient } from "@/lib/supabase/client";
-import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Turnstile, TURNSTILE_SITE_KEY } from "@/components/auth/turnstile";
 import { GoogleButton } from "@/components/auth/google-button";
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardFooter,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
 
 type Step = "start" | "code" | "password";
 
@@ -157,14 +148,14 @@ function LoginForm() {
 
   const shownError = error ?? urlError;
   const errorBox = shownError && (
-    <div className="bg-destructive/15 text-destructive text-sm p-3 rounded-md">{shownError}</div>
+    <div className="ak-auth-error" role="alert">{shownError}</div>
   );
 
   if (step === "code") {
     return (
       <Shell title="Revisa tu correo" description={`Enviamos un código de 6 dígitos a ${email}`}>
         <form onSubmit={handleVerifyCode}>
-          <CardContent className="space-y-4">
+          <div className="space-y-4">
             {errorBox}
             <div className="space-y-2">
               <Label htmlFor="code">Código</Label>
@@ -180,14 +171,14 @@ function LoginForm() {
                 autoFocus
               />
             </div>
-          </CardContent>
-          <CardFooter className="flex flex-col space-y-3">
-            <Button type="submit" className="w-full" disabled={loading}>
+          </div>
+          <div className="ak-auth-foot">
+            <button type="submit" className="ak-cta w-full" disabled={loading}>
               {loading ? "Verificando..." : "Entrar"}
-            </Button>
+            </button>
             <button
               type="button"
-              className="text-sm text-muted-foreground hover:underline"
+              className="ak-auth-link"
               onClick={() => {
                 setStep("start");
                 setCode("");
@@ -196,7 +187,7 @@ function LoginForm() {
             >
               Usar otro correo
             </button>
-          </CardFooter>
+          </div>
         </form>
       </Shell>
     );
@@ -204,9 +195,9 @@ function LoginForm() {
 
   if (step === "password") {
     return (
-      <Shell title="AutoKufe" description="Ingresa con tu contraseña">
+      <Shell title="Entra con tu contraseña" description="Para cuentas creadas con contraseña.">
         <form onSubmit={handlePassword}>
-          <CardContent className="space-y-4">
+          <div className="space-y-4">
             {errorBox}
             <div className="space-y-2">
               <Label htmlFor="email">Correo electrónico</Label>
@@ -229,14 +220,14 @@ function LoginForm() {
                 required
               />
             </div>
-          </CardContent>
-          <CardFooter className="flex flex-col space-y-3">
-            <Button type="submit" className="w-full" disabled={loading}>
+          </div>
+          <div className="ak-auth-foot">
+            <button type="submit" className="ak-cta w-full" disabled={loading}>
               {loading ? "Ingresando..." : "Ingresar"}
-            </Button>
+            </button>
             <button
               type="button"
-              className="text-sm text-muted-foreground hover:underline"
+              className="ak-auth-link"
               onClick={() => {
                 setStep("start");
                 setError(null);
@@ -244,15 +235,15 @@ function LoginForm() {
             >
               Volver
             </button>
-          </CardFooter>
+          </div>
         </form>
       </Shell>
     );
   }
 
   return (
-    <Shell title="AutoKufe" description="Entra o crea tu cuenta">
-      <CardContent className="space-y-4">
+    <Shell title="Entra o crea tu cuenta" description="Con Google o con un código que llega a tu correo.">
+      <div className="space-y-4">
         {errorBox}
         <GoogleButton onCredential={handleGoogle} />
         <div className="flex items-center gap-3 text-xs text-muted-foreground">
@@ -273,13 +264,13 @@ function LoginForm() {
             />
           </div>
           <Turnstile onToken={onCaptcha} />
-          <Button type="submit" className="w-full" disabled={loading}>
+          <button type="submit" className="ak-cta w-full" disabled={loading}>
             {loading ? "Enviando..." : "Enviarme un código"}
-          </Button>
+          </button>
         </form>
-      </CardContent>
-      <CardFooter className="flex flex-col space-y-3">
-        <p className="text-xs text-muted-foreground text-center">
+      </div>
+      <div className="ak-auth-foot">
+        <p className="ak-auth-legal">
           Al continuar aceptas los{" "}
           <Link href="/terminos" target="_blank" className="underline">
             términos
@@ -296,7 +287,7 @@ function LoginForm() {
         </p>
         <button
           type="button"
-          className="text-sm text-muted-foreground hover:underline"
+          className="ak-auth-link"
           onClick={() => {
             setStep("password");
             setError(null);
@@ -304,10 +295,16 @@ function LoginForm() {
         >
           Entrar con contraseña
         </button>
-      </CardFooter>
+      </div>
     </Shell>
   );
 }
+
+const STEPS = [
+  "Descarga el listado de tu cliente en el portal de la DIAN.",
+  "Súbelo aquí. El cliente se crea solo.",
+  "Recibe su Excel, mes por mes.",
+];
 
 function Shell({
   title,
@@ -319,14 +316,34 @@ function Shell({
   children: React.ReactNode;
 }) {
   return (
-    <div className="min-h-screen flex items-center justify-center bg-background px-4">
-      <Card className="w-full max-w-md">
-        <CardHeader className="space-y-1">
-          <CardTitle className="text-2xl font-bold text-center">{title}</CardTitle>
-          <CardDescription className="text-center">{description}</CardDescription>
-        </CardHeader>
-        {children}
-      </Card>
+    <div className="ak ak-auth">
+      <aside className="ak-auth-band">
+        <Link href="/" className="ak-brand">
+          AutoKufe
+        </Link>
+        <div>
+          <p className="ak-auth-head">
+            Del listado de la DIAN a tu <em>Excel</em>.
+          </p>
+          <ol>
+            {STEPS.map((text, i) => (
+              <li key={text}>
+                <span>{String(i + 1).padStart(2, "0")}</span>
+                {text}
+              </li>
+            ))}
+          </ol>
+        </div>
+        <p className="ak-auth-note">AutoKufe no es una entidad de la DIAN.</p>
+      </aside>
+      <main>
+        <div className="ak-auth-form">
+          <p className="ak-kick">Acceso</p>
+          <h1 className="ak-h1">{title}</h1>
+          <p className="ak-lead">{description}</p>
+          <div className="ak-auth-body">{children}</div>
+        </div>
+      </main>
     </div>
   );
 }
