@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Turnstile, TURNSTILE_SITE_KEY } from "@/components/auth/turnstile";
+import { GoogleButton } from "@/components/auth/google-button";
 import {
   Card,
   CardContent,
@@ -91,14 +92,20 @@ function LoginForm() {
     router.refresh();
   };
 
-  const handleGoogle = async () => {
+  const handleGoogle = async (idToken: string, nonce: string) => {
     setLoading(true);
     setError(null);
-    const { error } = await supabase.auth.signInWithOAuth({
+    const { data, error } = await supabase.auth.signInWithIdToken({
       provider: "google",
-      options: { redirectTo: `${window.location.origin}/auth/callback` },
+      token: idToken,
+      nonce,
     });
-    if (error) fail(error.message);
+    if (error) return fail(error.message);
+    // Records when a new account accepted the terms shown under the button.
+    if (data.user && !data.user.user_metadata?.terms_accepted_at) {
+      await supabase.auth.updateUser({ data: { terms_accepted_at: new Date().toISOString() } });
+    }
+    await enter(data.user?.id)();
   };
 
   const handleSendCode = async (e: React.FormEvent) => {
@@ -247,15 +254,7 @@ function LoginForm() {
     <Shell title="AutoKufe" description="Entra o crea tu cuenta">
       <CardContent className="space-y-4">
         {errorBox}
-        <Button
-          type="button"
-          variant="outline"
-          className="w-full"
-          disabled={loading}
-          onClick={handleGoogle}
-        >
-          Continuar con Google
-        </Button>
+        <GoogleButton onCredential={handleGoogle} />
         <div className="flex items-center gap-3 text-xs text-muted-foreground">
           <div className="h-px flex-1 bg-border" />
           o con tu correo
