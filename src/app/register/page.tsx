@@ -14,6 +14,7 @@ export default function RegisterPage() {
   const [password, setPassword] = useState('')
   const [confirmPassword, setConfirmPassword] = useState('')
   const [error, setError] = useState<string | null>(null)
+  const [accepted, setAccepted] = useState(false)
   const [loading, setLoading] = useState(false)
   const [success, setSuccess] = useState(false)
   const router = useRouter()
@@ -23,6 +24,12 @@ export default function RegisterPage() {
     e.preventDefault()
     setLoading(true)
     setError(null)
+
+    if (!accepted) {
+      setError('Debes aceptar los términos y la política de tratamiento de datos')
+      setLoading(false)
+      return
+    }
 
     if (password !== confirmPassword) {
       setError('Las contraseñas no coinciden')
@@ -41,6 +48,7 @@ export default function RegisterPage() {
       password,
       options: {
         emailRedirectTo: `${window.location.origin}/auth/callback`,
+        data: { terms_accepted_at: new Date().toISOString() },
       },
     })
 
@@ -132,6 +140,31 @@ export default function RegisterPage() {
                 onChange={(e) => setConfirmPassword(e.target.value)}
                 required
               />
+            </div>
+            <div className="flex items-start gap-2">
+              <input
+                id="accept"
+                type="checkbox"
+                className="mt-1"
+                checked={accepted}
+                onChange={(e) => setAccepted(e.target.checked)}
+                required
+              />
+              <Label htmlFor="accept" className="text-sm font-normal leading-snug">
+                Acepto los{' '}
+                <Link href="/terminos" target="_blank" className="text-primary hover:underline">
+                  términos
+                </Link>
+                , la{' '}
+                <Link href="/privacidad" target="_blank" className="text-primary hover:underline">
+                  política de privacidad
+                </Link>{' '}
+                y el{' '}
+                <Link href="/tratamiento-datos" target="_blank" className="text-primary hover:underline">
+                  tratamiento de datos personales
+                </Link>
+                , y declaro estar autorizado para procesar la información de mis clientes.
+              </Label>
             </div>
           </CardContent>
           <CardFooter className="flex flex-col space-y-4">
