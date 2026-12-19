@@ -6,9 +6,8 @@ import {
   Annex,
   Flag,
   LegalShell,
-  PENDING,
+  OWNER,
   Section,
-  Todo,
   type TocItem,
 } from '../_components/LegalShell'
 
@@ -64,31 +63,31 @@ export default function TerminosPage() {
             <tr>
               <td>Titular</td>
               <td>
-                <Todo>{PENDING.legalName}</Todo>
+                {OWNER.legalName}
               </td>
             </tr>
             <tr>
               <td>NIT / cédula</td>
               <td>
-                <Todo>{PENDING.taxId}</Todo>
+                {OWNER.taxId}
               </td>
             </tr>
             <tr>
               <td>Notificaciones</td>
               <td>
-                <Todo>{PENDING.address}</Todo>
+                {OWNER.address}
               </td>
             </tr>
             <tr>
               <td>Teléfono</td>
               <td>
-                <Todo>{PENDING.phone}</Todo>
+                {OWNER.phone}
               </td>
             </tr>
             <tr>
               <td>Correo</td>
               <td>
-                <Todo>{PENDING.email}</Todo>
+                {OWNER.email}
               </td>
             </tr>
           </tbody>
@@ -429,7 +428,7 @@ export default function TerminosPage() {
 
       <Section id="reclamos" n={11} title="Reclamos: a dónde escribir y qué pasa después">
         <p>
-          Escribinos a <Todo>{PENDING.email}</Todo>. Toda petición, queja o reclamo recibe un número
+          Escribinos a {OWNER.email}. Toda petición, queja o reclamo recibe un número
           de radicado con fecha y hora, y podés hacerle seguimiento con ese número.
         </p>
         <p>

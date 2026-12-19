@@ -7,9 +7,8 @@ import {
   Flag,
   LAST_REVIEW,
   LegalShell,
-  PENDING,
+  OWNER,
   Section,
-  Todo,
   type TocItem,
 } from '../_components/LegalShell'
 
@@ -106,31 +105,31 @@ export default function PrivacidadPage() {
             <tr>
               <td>Responsable</td>
               <td>
-                <Todo>{PENDING.legalName}</Todo>, persona natural domiciliada en Colombia
+                {OWNER.legalName}, persona natural domiciliada en Colombia
               </td>
             </tr>
             <tr>
               <td>Domicilio</td>
               <td>
-                <Todo>{PENDING.address}</Todo>
+                {OWNER.address}
               </td>
             </tr>
             <tr>
               <td>Teléfono</td>
               <td>
-                <Todo>{PENDING.phone}</Todo>
+                {OWNER.phone}
               </td>
             </tr>
             <tr>
               <td>Correo</td>
               <td>
-                <Todo>{PENDING.email}</Todo>
+                {OWNER.email}
               </td>
             </tr>
             <tr>
               <td>Habeas data</td>
               <td>
-                <Todo>{PENDING.privacyEmail}</Todo>
+                {OWNER.privacyEmail}
                 <span className="where">
                   Canal para conocer, actualizar, rectificar y suprimir datos, y para revocar la
                   autorización. Atendido por la misma persona que opera AutoKufe.
@@ -238,7 +237,7 @@ export default function PrivacidadPage() {
 
       <Section id="canal" n={5} title="Cómo ejercerlos y en cuánto te respondemos">
         <p>
-          Escribí a <Todo>{PENDING.privacyEmail}</Todo> con tu identificación y qué necesitás. No hay
+          Escribí a {OWNER.privacyEmail} con tu identificación y qué necesitás. No hay
           formulario obligatorio ni costo. Te damos un radicado con fecha y hora.
         </p>
         <table>
