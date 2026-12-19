@@ -19,6 +19,7 @@
 /// <reference lib="webworker" />
 
 import { buildWorkbookSpec, MissingRecordsError, type ExcelData, type WorkbookParams } from "@/lib/excel-engine/batch/storedExcel";
+import { issueKinds, reportCounts, type ReconciliationResult } from "@/lib/excel-engine/batch/reconciliation";
 import { computeFormulaTargets, type ComputedCell } from "@/lib/ak/sheet-model";
 import {
   previewFromSpec,
@@ -152,6 +153,55 @@ function excelData(urls: string[], token: string | null, params: WorkbookParams)
   return data;
 }
 
+/** Reports already sent by this worker, so a rebuild of the same period does not send them again. */
+const reported = new Set<string>();
+
+/** POST /entities/{id}/reconciliation, next to the period's excel-data URL. */
+function reconciliationUrl(excelDataUrl: string): string | null {
+  try {
+    const url = new URL(excelDataUrl);
+    if (!/\/excel-data$/.test(url.pathname)) return null;
+    url.pathname = url.pathname.replace(/\/excel-data$/, "/reconciliation");
+    url.search = "";
+    return url.toString();
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Sends one check B finding to the backend, which opens an automatic issue. Counts and
+ * the peso delta only, never document ids. Never throws: a report must not change the build.
+ */
+function report(
+  request: Extract<WorkerRequest, { type: "build" }>,
+  kind: string,
+  counts: Record<string, number> = {},
+  pesoDiff?: number,
+) {
+  const url = request.urls.length ? reconciliationUrl(request.urls[0]) : null;
+  if (!url) return;
+  const body = JSON.stringify({
+    kind,
+    start: request.params.start,
+    end: request.params.end,
+    counts,
+    ...(pesoDiff === undefined ? {} : { peso_diff: pesoDiff }),
+  });
+  const key = `${url}\n${body}`;
+  if (reported.has(key)) return;
+  reported.add(key);
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  if (request.token) headers.Authorization = `Bearer ${request.token}`;
+  fetch(url, { method: "POST", headers, body }).catch(() => reported.delete(key));
+}
+
+function reportReconciliation(request: Extract<WorkerRequest, { type: "build" }>, result: ReconciliationResult) {
+  const counts = reportCounts(result);
+  const pesoDiff = Number(result.peso_diff.toString());
+  for (const kind of issueKinds(result, "excel")) report(request, kind, counts, pesoDiff);
+}
+
 function post(message: WorkerResponse, transfer?: Transferable[]) {
   scope.postMessage(message, transfer ?? []);
 }
@@ -200,6 +250,7 @@ async function build(request: Extract<WorkerRequest, { type: "build" }>) {
     const spec = buildWorkbookSpec(data, request.params, {
       wasAttempted: () => request.acceptMissing,
       onOmitted: (count) => (omitted = count),
+      onReconciled: (result) => reportReconciliation(request, result),
     });
     await yieldToQueue();
     if (stale()) return;
@@ -225,8 +276,10 @@ async function build(request: Extract<WorkerRequest, { type: "build" }>) {
     } else if (error instanceof MissingRecordsError) {
       post({ type: "failed", id, kind: "missing", docIds: error.missing });
     } else if (isOutOfMemory(error)) {
+      report(request, "excel_error");
       post({ type: "failed", id, kind: "too-big", message: error instanceof Error ? error.message : String(error) });
     } else {
+      report(request, "excel_error");
       const e = error instanceof Error ? error : new Error(String(error));
       post({ type: "failed", id, kind: "error", message: e.message, stack: e.stack });
     }
