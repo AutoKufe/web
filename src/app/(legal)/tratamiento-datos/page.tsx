@@ -7,9 +7,8 @@ import {
   Flag,
   LAST_REVIEW,
   LegalShell,
-  PENDING,
+  OWNER,
   Section,
-  Todo,
   type TocItem,
 } from '../_components/LegalShell'
 
@@ -421,7 +420,7 @@ export default function TratamientoDatosPage() {
             como encargados. La ley lo permite en los dos sentidos.
           </li>
           <li>
-            Si nos escribe directamente a <Todo>{PENDING.privacyEmail}</Todo>, lo atendemos y te
+            Si nos escribe directamente a {OWNER.privacyEmail}, lo atendemos y te
             avisamos. Cuando no somos los competentes para resolverlo, lo trasladamos a quien
             corresponda en <strong>2 días hábiles</strong> y se lo informamos al interesado.
           </li>

@@ -13,14 +13,14 @@ import type { ReactNode } from 'react'
 /** Date of the last substantive revision of the three pages. */
 export const LAST_REVIEW = '3 de diciembre de 2026'
 
-/** Values that are not known yet. Rendered visibly, never invented. */
-export const PENDING = {
-  legalName: 'PENDIENTE: nombre del titular',
-  taxId: 'PENDIENTE: NIT / cédula',
-  address: 'PENDIENTE: dirección de notificación judicial',
-  phone: 'PENDIENTE: teléfono',
-  email: 'PENDIENTE: correo de contacto',
-  privacyEmail: 'PENDIENTE: correo de habeas data',
+/** Identification of the operator, as published on the legal pages. */
+export const OWNER = {
+  legalName: 'Juan Manuel Chaparro Zabala',
+  taxId: 'C.C. 1122512603',
+  address: 'Mz I10 Casa 14, Betty Camacho, Villavicencio, Meta, Colombia',
+  phone: '+57 310 336 7093',
+  email: 'contacto@autokufe.com',
+  privacyEmail: 'contacto@autokufe.com',
 } as const
 
 const LINKS = [
