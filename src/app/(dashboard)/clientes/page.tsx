@@ -440,14 +440,29 @@ function ClientesInner() {
         </p>
       ) : clients.length === 0 ? (
         <div className="ak-sheet ak-blk" style={{ marginTop: 24 }}>
-          <h3 className="ak-h3">Todavía no tienes clientes</h3>
+          <h3 className="ak-h3">Empieza con el listado de un cliente</h3>
           <p style={{ marginTop: 8, fontSize: 14 }}>
-            Sube el listado que exportas de la DIAN y el cliente se crea solo, con el
-            NIT que trae el archivo.
+            El listado es el Excel que te deja descargar la DIAN con todos los documentos
+            electrónicos de un cliente (facturas y demás). AutoKufe lo lee, baja los
+            documentos que trae y te devuelve tu Excel listo.
           </p>
+          <ol style={{ marginTop: 14, paddingLeft: 20, fontSize: 14, lineHeight: 1.6 }}>
+            <li>
+              <b>Descarga el listado en la DIAN.</b> Entra al portal de facturación
+              electrónica con el acceso de tu cliente, abre los documentos recibidos o
+              emitidos, elige las fechas y exporta a Excel.
+            </li>
+            <li>
+              <b>Súbelo aquí.</b> El cliente se crea solo con el NIT que trae el archivo.
+            </li>
+            <li>
+              <b>Recibe tu Excel.</b> Cuando termine la descarga lo ves en este cliente, mes
+              por mes.
+            </li>
+          </ol>
           <p style={{ marginTop: 14 }}>
             <Link className="ak-cta" href="/descargar-documentos">
-              Subir listados
+              Subir listado de la DIAN (Excel)
             </Link>
           </p>
         </div>
