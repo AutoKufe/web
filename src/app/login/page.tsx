@@ -28,7 +28,9 @@ export default function LoginPage() {
 }
 
 function LoginForm() {
-  const [step, setStep] = useState<Step>("start");
+  const searchParams = useSearchParams();
+  // /login?clave opens the password form directly (accounts that have a password).
+  const [step, setStep] = useState<Step>(searchParams.has("clave") ? "password" : "start");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [code, setCode] = useState("");
@@ -36,7 +38,6 @@ function LoginForm() {
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const router = useRouter();
-  const searchParams = useSearchParams();
   const supabase = createClient();
 
   const urlErrorCode = searchParams.get("error");
