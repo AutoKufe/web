@@ -8,6 +8,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Turnstile, TURNSTILE_SITE_KEY } from "@/components/auth/turnstile";
 import { GoogleButton } from "@/components/auth/google-button";
+import { AuthShell } from "@/components/auth/auth-shell";
 
 type Step = "start" | "code" | "password";
 
@@ -35,6 +36,8 @@ function LoginForm() {
   const [password, setPassword] = useState("");
   const [code, setCode] = useState("");
   const [captchaToken, setCaptchaToken] = useState<string | null>(null);
+  // A captcha token works once: bumping the key mounts a fresh widget.
+  const [captchaRound, setCaptchaRound] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const router = useRouter();
@@ -48,6 +51,11 @@ function LoginForm() {
         ? "No pudimos iniciar tu sesión. Intenta de nuevo."
         : null;
   const onCaptcha = useCallback((t: string | null) => setCaptchaToken(t), []);
+
+  const renewCaptcha = () => {
+    setCaptchaToken(null);
+    setCaptchaRound((n) => n + 1);
+  };
 
   const fail = (message: string) => {
     setError(ERROR_MESSAGES[message] || message);
@@ -117,6 +125,7 @@ function LoginForm() {
         data: { terms_accepted_at: new Date().toISOString() },
       },
     });
+    renewCaptcha();
     if (error) return fail(error.message);
 
     setStep("code");
@@ -139,10 +148,19 @@ function LoginForm() {
 
   const handlePassword = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (TURNSTILE_SITE_KEY && !captchaToken) {
+      setError("Completa la verificación de seguridad");
+      return;
+    }
     setLoading(true);
     setError(null);
 
-    const { data, error } = await supabase.auth.signInWithPassword({ email, password });
+    const { data, error } = await supabase.auth.signInWithPassword({
+      email,
+      password,
+      options: { captchaToken: captchaToken ?? undefined },
+    });
+    renewCaptcha();
     if (error) return fail(error.message);
     await enter(data.user?.id)();
   };
@@ -154,7 +172,7 @@ function LoginForm() {
 
   if (step === "code") {
     return (
-      <Shell title="Revisa tu correo" description={`Enviamos un código de 6 dígitos a ${email}`}>
+      <AuthShell title="Revisa tu correo" description={`Enviamos un código de 6 dígitos a ${email}`}>
         <form onSubmit={handleVerifyCode}>
           <div className="space-y-4">
             {errorBox}
@@ -190,13 +208,13 @@ function LoginForm() {
             </button>
           </div>
         </form>
-      </Shell>
+      </AuthShell>
     );
   }
 
   if (step === "password") {
     return (
-      <Shell title="Entra con tu contraseña" description="Para cuentas creadas con contraseña.">
+      <AuthShell title="Entra con tu contraseña" description="Para cuentas creadas con contraseña.">
         <form onSubmit={handlePassword}>
           <div className="space-y-4">
             {errorBox}
@@ -221,6 +239,7 @@ function LoginForm() {
                 required
               />
             </div>
+            <Turnstile key={captchaRound} onToken={onCaptcha} />
           </div>
           <div className="ak-auth-foot">
             <button type="submit" className="ak-cta w-full" disabled={loading}>
@@ -238,12 +257,12 @@ function LoginForm() {
             </button>
           </div>
         </form>
-      </Shell>
+      </AuthShell>
     );
   }
 
   return (
-    <Shell title="Entra o crea tu cuenta" description="Con Google o con un código que llega a tu correo.">
+    <AuthShell title="Entra o crea tu cuenta" description="Con Google o con un código que llega a tu correo.">
       <div className="space-y-4">
         {errorBox}
         <GoogleButton onCredential={handleGoogle} />
@@ -264,7 +283,7 @@ function LoginForm() {
               required
             />
           </div>
-          <Turnstile onToken={onCaptcha} />
+          <Turnstile key={captchaRound} onToken={onCaptcha} />
           <button type="submit" className="ak-cta w-full" disabled={loading}>
             {loading ? "Enviando..." : "Enviarme un código"}
           </button>
@@ -287,54 +306,6 @@ function LoginForm() {
           , y declaras estar autorizado para procesar la información de tus clientes.
         </p>
       </div>
-    </Shell>
-  );
-}
-
-const STEPS = [
-  "Descarga el listado de tu cliente en el portal de la DIAN.",
-  "Súbelo aquí. El cliente se crea solo.",
-  "Recibe su Excel, mes por mes.",
-];
-
-function Shell({
-  title,
-  description,
-  children,
-}: {
-  title: string;
-  description: string;
-  children: React.ReactNode;
-}) {
-  return (
-    <div className="ak ak-auth">
-      <aside className="ak-auth-band">
-        <Link href="/" className="ak-brand">
-          AutoKufe
-        </Link>
-        <div>
-          <p className="ak-auth-head">
-            Del listado de la DIAN a tu <em>Excel</em>.
-          </p>
-          <ol>
-            {STEPS.map((text, i) => (
-              <li key={text}>
-                <span>{String(i + 1).padStart(2, "0")}</span>
-                {text}
-              </li>
-            ))}
-          </ol>
-        </div>
-        <p className="ak-auth-note">AutoKufe no es una entidad de la DIAN.</p>
-      </aside>
-      <main>
-        <div className="ak-auth-form">
-          <p className="ak-kick">Acceso</p>
-          <h1 className="ak-h1">{title}</h1>
-          <p className="ak-lead">{description}</p>
-          <div className="ak-auth-body">{children}</div>
-        </div>
-      </main>
-    </div>
+    </AuthShell>
   );
 }
