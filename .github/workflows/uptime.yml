@@ -1,0 +1,102 @@
+# Uptime check for the production API and web, run from this public repo so it
+# does not spend the private repos' Actions minutes. A failing target opens one
+# issue (label auto-uptime) and closes it when the target answers again.
+# Issue text is fixed: service name, HTTP code and time only, never the response body.
+# Scheduled workflows only run from the default branch and may start a few
+# minutes late.
+name: uptime
+
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+    inputs:
+      test_url:
+        description: "Check only this URL as target 'test' (to try the alert path)"
+        required: false
+
+permissions:
+  issues: write
+
+concurrency:
+  group: uptime
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Probe targets
+        env:
+          TEST_URL: ${{ github.event.inputs.test_url }}
+        run: |
+          probe() {
+            local code="000"
+            for attempt in 1 2 3; do
+              code=$(curl -s -o /dev/null -m 15 -w "%{http_code}" "$2" || true)
+              [ "$code" = "200" ] && break
+              [ "$attempt" -lt 3 ] && sleep 10
+            done
+            echo "{\"name\":\"$1\",\"kind\":\"down\",\"ok\":$([ "$code" = "200" ] && echo true || echo false),\"detail\":\"HTTP $code\"}"
+          }
+          cert_days() {
+            local end
+            end=$(echo | openssl s_client -servername "$2" -connect "$2:443" 2>/dev/null | openssl x509 -noout -enddate 2>/dev/null | cut -d= -f2)
+            if [ -z "$end" ]; then
+              echo "{\"name\":\"$1\",\"kind\":\"cert\",\"ok\":false,\"detail\":\"certificate unreadable\"}"
+              return
+            fi
+            local days=$(( ( $(date -d "$end" +%s) - $(date +%s) ) / 86400 ))
+            echo "{\"name\":\"$1\",\"kind\":\"cert\",\"ok\":$([ "$days" -ge 10 ] && echo true || echo false),\"detail\":\"$days days left\"}"
+          }
+          {
+            if [ -n "$TEST_URL" ]; then
+              probe test "$TEST_URL"
+            else
+              probe api https://api.autokufe.com/health
+              probe web https://autokufe.com
+              cert_days cert-api api.autokufe.com
+              cert_days cert-web autokufe.com
+            fi
+          } | jq -s . > results.json
+          cat results.json
+
+      - name: Open or close issues
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require("fs");
+            const results = JSON.parse(fs.readFileSync("results.json", "utf8"));
+            const { owner, repo } = context.repo;
+            const label = "auto-uptime";
+            try {
+              await github.rest.issues.getLabel({ owner, repo, name: label });
+            } catch {
+              await github.rest.issues.createLabel({ owner, repo, name: label, color: "b60205" });
+            }
+            const open = await github.paginate(github.rest.issues.listForRepo, {
+              owner, repo, state: "open", labels: label, per_page: 100,
+            });
+            const now = new Date().toISOString();
+            for (const r of results) {
+              if (!/^[a-z-]{1,20}$/.test(r.name)) continue;
+              const detail = String(r.detail || "").replace(/[^A-Za-z0-9 ]/g, "").slice(0, 40);
+              const marker = `<!-- uptime:${r.name} -->`;
+              const existing = open.find((i) => (i.body || "").includes(marker));
+              if (!r.ok && !existing) {
+                const what = r.kind === "cert" ? "certificate expiring or unreadable" : "not answering";
+                await github.rest.issues.create({
+                  owner, repo, labels: [label],
+                  title: `[prod] ${what}: ${r.name}`,
+                  body: [marker, `**Service:** ${r.name}`, `**Result:** ${detail}`, `**First seen:** ${now}`].join("\n"),
+                });
+                core.info(`Opened issue for ${r.name}`);
+              } else if (r.ok && existing) {
+                await github.rest.issues.createComment({
+                  owner, repo, issue_number: existing.number, body: `Recovered at ${now} (${detail}).`,
+                });
+                await github.rest.issues.update({ owner, repo, issue_number: existing.number, state: "closed" });
+                core.info(`Closed issue for ${r.name}`);
+              }
+            }
