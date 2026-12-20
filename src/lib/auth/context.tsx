@@ -5,9 +5,11 @@ import {
   useContext,
   useEffect,
   useState,
+  useRef,
   ReactNode,
 } from "react";
 import { useRouter } from "next/navigation";
+import { useQueryClient } from "@tanstack/react-query";
 import { createClient } from "@/lib/supabase/client";
 import { apiClient } from "@/lib/api/client";
 
@@ -31,6 +33,8 @@ const AuthContext = createContext<AuthContextType>({
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [loading, setLoading] = useState(true);
+  const queryClient = useQueryClient();
+  const userIdRef = useRef<string | null>(null);
   const router = useRouter();
   const supabase = createClient();
 
@@ -64,6 +68,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       }
     }
 
+    // Cached queries belong to one account: drop them when it changes, or the
+    // next account would be shown the previous one's clients and jobs.
+    const adoptUser = (id: string | null) => {
+      const previous = userIdRef.current;
+      userIdRef.current = id;
+      if (!previous || previous === id) return;
+      if (id) queryClient.resetQueries();
+      else queryClient.clear();
+    };
+
     const initAuth = async () => {
       const {
         data: { session },
@@ -75,6 +89,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           email: session.user.email || "",
         });
         apiClient.setAccessToken(session.access_token);
+        adoptUser(session.user.id);
       }
       setLoading(false);
     };
@@ -87,12 +102,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       if (event === "SIGNED_OUT" || !session) {
         setUser(null);
         apiClient.setAccessToken(null);
+        adoptUser(null);
       } else if (session) {
         setUser({
           id: session.user.id,
           email: session.user.email || "",
         });
         apiClient.setAccessToken(session.access_token);
+        adoptUser(session.user.id);
       }
 
       // Recovery links (implicit flow, #access_token=...&type=recovery) can
@@ -106,7 +123,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     });
 
     return () => subscription.unsubscribe();
-  }, [router, supabase.auth]);
+  }, [router, supabase.auth, queryClient]);
 
   const signOut = async () => {
     await supabase.auth.signOut();
