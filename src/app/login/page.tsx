@@ -286,16 +286,6 @@ function LoginForm() {
           </Link>
           , y declaras estar autorizado para procesar la información de tus clientes.
         </p>
-        <button
-          type="button"
-          className="ak-auth-link"
-          onClick={() => {
-            setStep("password");
-            setError(null);
-          }}
-        >
-          Entrar con contraseña
-        </button>
       </div>
     </Shell>
   );
