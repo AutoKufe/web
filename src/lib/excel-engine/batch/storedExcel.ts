@@ -5,7 +5,8 @@ import { FIELDS } from "../config/fieldNames";
 import { processPayrollsWithCorrections, type VoidedPayrollGroup } from "../docs/data/processor/payroll";
 import { type ListingDocInfo, pandasCellStr, processExcel } from "../excel/reader";
 import { PyDate } from "../excel/spec";
-import { extractListadoData, type ListingRow, organizeExcelData } from "../reports/generator";
+import { extractListadoData, type ListingRow, organizeExcelData, type Placement } from "../reports/generator";
+import { normalizeDocId, reconcile, type ReconcileRow, type ReconciliationResult } from "./reconciliation";
 import type { DiscardInfo } from "../utils/discardTracker";
 import type { Doc } from "../utils/py";
 import { isFloatKey, markFloat } from "../utils/pyValues";
@@ -220,6 +221,33 @@ export interface MissingOptions {
   wasAttempted: (docId: string) => boolean;
   /** How many documents were left out of the workbook. */
   onOmitted: (count: number) => void;
+  /**
+   * Check B (batch/reconciliation): the selected documents with their listing "Total"
+   * against the rows placed in the workbook. Left-out documents count as missing.
+   */
+  onReconciled?: (result: ReconciliationResult) => void;
+}
+
+const LISTING_ID_COLUMN = "CUFE/CUDE";
+const LISTING_TYPE_COLUMN = "Tipo de documento";
+const LISTING_TOTAL_COLUMN = "Total";
+
+/** Listing rows (id, type, Total) of the selected documents: the left side of check B. */
+function selectedListingRows(listing: { headers: string[]; rows: ListingRow[] }, selected: Set<string>): ReconcileRow[] {
+  const idCol = listing.headers.indexOf(LISTING_ID_COLUMN);
+  if (idCol < 0) return [];
+  const typeCol = listing.headers.indexOf(LISTING_TYPE_COLUMN);
+  const totalCol = listing.headers.indexOf(LISTING_TOTAL_COLUMN);
+  const out: ReconcileRow[] = [];
+  for (const row of listing.rows) {
+    if (!selected.has(normalizeDocId(row[idCol]))) continue;
+    out.push({
+      doc_id: row[idCol],
+      doc_type: typeCol >= 0 ? row[typeCol] : "",
+      total: totalCol >= 0 ? row[totalCol] : null,
+    });
+  }
+  return out;
 }
 
 /**
@@ -248,6 +276,7 @@ export function buildWorkbookSpec(excelData: ExcelData, params: WorkbookParams, 
     ...select(result.pendingIssued, infoDocs, categories, true, discarded),
     ...select(result.pendingReceived, infoDocs, categories, false, discarded),
   ]);
+  const selected = new Set([...pending.keys()].map(normalizeDocId));
 
   const records = new Map<string, Doc>();
   for (const row of excelData.records ?? []) {
@@ -294,6 +323,7 @@ export function buildWorkbookSpec(excelData: ExcelData, params: WorkbookParams, 
   }
 
   const listado = extractListadoData(listing.headers, listing.rows);
+  const placement: Placement = {};
   const writer = organizeExcelData({
     ...split,
     payrolls,
@@ -305,6 +335,18 @@ export function buildWorkbookSpec(excelData: ExcelData, params: WorkbookParams, 
     listado: { sheetName: listadoSheet.slice(0, 31), ...listado },
     isIvaResponsible: params.isIvaResponsible ?? false,
     jobType: params.jobType ?? "formularios",
+    placement,
   });
+  if (options?.onReconciled) {
+    // A reconciliation failure never changes the workbook.
+    try {
+      const discards = new Map<string, string>();
+      for (const [id, info] of discarded) discards.set(id, info.reason ?? "");
+      for (const [id, reason] of placement.discards ?? []) discards.set(id, reason);
+      options.onReconciled(reconcile(selectedListingRows(listing, selected), placement.totals ?? new Map(), discards));
+    } catch (error) {
+      console.warn("[reconciliation] failed, workbook unaffected:", error);
+    }
+  }
   return writer ? writer.workbook.toDict() : null;
 }

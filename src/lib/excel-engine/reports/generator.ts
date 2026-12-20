@@ -37,7 +37,7 @@ import { StreamingExcelWriter } from "../excel/writer";
 import { cleanPercentageFormat, generateColumnName, rsplitOnce, sortKeysByCodeAndPercentage } from "../reports/formatter";
 import type { DiscardInfo } from "../utils/discardTracker";
 import { cmpTuple, type Doc, pyFloat, pyLen, pyStr, truthy } from "../utils/py";
-import { floatStr, isFloatKey, markFloat } from "../utils/pyValues";
+import { decimalStr, floatStr, isFloatKey, markFloat } from "../utils/pyValues";
 
 const isDict = (v: unknown): v is Doc => typeof v === "object" && v !== null && !Array.isArray(v) && !(v instanceof PyDate);
 
@@ -506,6 +506,49 @@ export interface OrganizeInput {
   listado: (ListadoData & { sheetName: string }) | null;
   isIvaResponsible: boolean;
   jobType: string;
+  /** Filled with what the workbook holds, for the reconciliation check (check B). */
+  placement?: Placement;
+}
+
+/**
+ * The documents placed in the workbook: lower-cased doc id -> row "Total" (null for
+ * payroll, whose amount is not compared), and the documents discarded after download
+ * (lower-cased doc id -> reason).
+ */
+export interface Placement {
+  totals?: Map<string, unknown>;
+  discards?: Map<string, string>;
+}
+
+/** _collect_placed_totals. */
+function collectPlacedTotals(
+  placed: Map<string, unknown>,
+  ingresos: Doc[],
+  egresos: Doc[],
+  voided: VoidedGroup[],
+  payrolls: Map<string, Doc>,
+  voidedPayrolls: Doc[],
+): void {
+  const add = (doc: unknown, withTotal = true) => {
+    if (!isDict(doc)) return;
+    const d = doc as Doc;
+    const id = truthy(d["CUFE/CUDE"]) ? d["CUFE/CUDE"] : d.doc_id;
+    if (!truthy(id)) return;
+    const total = withTotal ? decimalStr(d, "Total") ?? d["Total"] ?? null : null;
+    placed.set(pyStr(id).toLowerCase(), total);
+  };
+  for (const doc of [...ingresos, ...egresos]) add(doc);
+  for (const group of voided) {
+    if (!isDict(group)) continue;
+    add(group.invoice);
+    add(group.note);
+  }
+  for (const doc of payrolls.values()) add(doc, false);
+  for (const group of voidedPayrolls) {
+    if (!isDict(group)) continue;
+    add(group.payroll_original, false);
+    add(group.payroll_adjustment, false);
+  }
 }
 
 const isTaxColumn = (h: string) => !h.includes("Rete") && (h.includes("%") || h.startsWith("Base "));
@@ -696,6 +739,12 @@ export function organizeExcelData(input: OrganizeInput): StreamingExcelWriter | 
       const id = "doc_id" in doc ? doc.doc_id : doc["CUFE/CUDE"] ?? "";
       if (truthy(id)) classifications.set(pyStr(id).toLowerCase(), "payroll");
     }
+  }
+
+  if (input.placement) {
+    input.placement.totals = new Map();
+    input.placement.discards = new Map([...postDiscards].map(([id, reason]) => [pyStr(id).toLowerCase(), reason] as const));
+    collectPlacedTotals(input.placement.totals, ingresos, egresos, voided, input.payrolls, input.voidedPayrolls);
   }
 
   const discardsForColoring = new Map<string, { reason?: string }>(input.discardedBeforeDownload);
